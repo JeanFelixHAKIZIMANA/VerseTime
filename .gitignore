@@ -7,3 +7,4 @@ data/cache/
 data/config.json
 data/bibles/*.db
 !data/bibles/README.md
+data/umurongo.log

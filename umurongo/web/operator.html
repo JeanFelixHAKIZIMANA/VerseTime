@@ -184,7 +184,8 @@ function connect() {
     if (m.type === "transcript") addTranscript(m.data);
     else if (m.type === "suggestion") addSuggestion(m.data, true);
     else if (m.type === "display") renderDisplay(m.data);
-    else if (m.type === "asr_error") { $("listenPill").textContent = "Speech error (check internet)"; $("listenPill").title = m.data.error; $("listenPill").classList.remove("on"); setTimeout(() => setListen(listening), 6000); }
+    else if (m.type === "asr_status") { $("listenPill").textContent = m.data.status; }
+    else if (m.type === "asr_error") { $("listenPill").textContent = "Speech error: " + m.data.error.slice(0, 80); $("listenPill").title = m.data.error; $("listenPill").classList.remove("on"); setTimeout(() => setListen(listening), 10000); }
     else if (m.type === "level") $("meter").firstElementChild.style.width = Math.min(100, m.data.level * 1500) + "%";
   };
   ws.onclose = () => setTimeout(connect, 1500);

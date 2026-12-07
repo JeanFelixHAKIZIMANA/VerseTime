@@ -165,6 +165,7 @@ def cmd_run(args) -> None:
         if action == "start" and not (lst and lst.running):
             lst = Listener(engine, lambda txt: hub.add_text(txt, "asr"), asr_cfg, prompt_fn)
             lst.on_error = lambda msg: hub.emit("asr_error", {"error": msg})
+            lst.on_status = lambda msg: hub.emit("asr_status", {"status": msg})
             lst.start(args.wav)
             state["listener"] = lst
         elif action == "stop" and lst:
@@ -247,7 +248,10 @@ def cmd_devices(_args) -> None:
 
 
 def main(argv=None) -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
+    DATA.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S",
+                        handlers=[logging.StreamHandler(),
+                                  logging.FileHandler(DATA / "umurongo.log", encoding="utf-8")])
     p = argparse.ArgumentParser(prog="umurongo", description="Offline Kinyarwanda sermon verse finder")
     sub = p.add_subparsers(dest="cmd", required=True)
 

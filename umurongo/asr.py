@@ -90,7 +90,7 @@ class SunbirdEngine(Engine):
     name = "sunbird"
     URL = "https://api.sunbird.ai/tasks/audio/transcriptions"
 
-    def __init__(self, token: str | None, language: str = "kin", timeout: float = 30.0):
+    def __init__(self, token: str | None, language: str = "kin", timeout: float = 90.0):
         import os
 
         import httpx
@@ -108,7 +108,8 @@ class SunbirdEngine(Engine):
             files={"audio": ("speech.wav", wav_bytes(audio), "audio/wav")},
             data={"language": self.language},
         )
-        r.raise_for_status()
+        if r.status_code >= 400:
+            raise RuntimeError(f"Sunbird HTTP {r.status_code}: {r.text[:300]}")
         return (r.json().get("audio_transcription") or "").strip()
 
 
@@ -209,6 +210,7 @@ class Listener:
         self.running = False
         self.level = 0.0
         self.on_error: Callable[[str], None] | None = None
+        self.on_status: Callable[[str], None] | None = None
         self._threads: list[threading.Thread] = []
 
     def start(self, wav_path: str | None = None):
@@ -277,6 +279,9 @@ class Listener:
             if not np.any(audio):
                 continue
             t0 = time.time()
+            log.info("sending %.1fs of audio to %s", len(audio) / SAMPLE_RATE, self.engine.name)
+            if self.on_status:
+                self.on_status(f"Transcribing {len(audio) / SAMPLE_RATE:.0f}s of speech...")
             try:
                 text = self.engine.transcribe(audio, self.prompt_fn())
             except Exception as e:  # keep running during a service (e.g. internet drops)
@@ -287,6 +292,8 @@ class Listener:
             log.info("ASR %.1fs audio in %.1fs: %s", len(audio) / SAMPLE_RATE, time.time() - t0, text)
             if text:
                 self.on_text(text)
+            elif self.on_status:
+                self.on_status("Heard sound but no words came back")
 
 
 def list_input_devices() -> list[str]:
