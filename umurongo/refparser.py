@@ -17,16 +17,17 @@ from rapidfuzz import fuzz, process
 from .books import BOOKS, BY_OSIS, NUMBERED_BASES
 from .textutil import UNITS, parse_number, tokenize
 
-CHAPTER_WORDS = {"igice", "umutwe", "ibice", "igise"}
-VERSE_WORDS = {"umurongo", "imirongo", "murongo", "umulongo", "imilongo"}
+CHAPTER_WORDS = {"igice", "umutwe", "ibice", "igise", "gice", "nshya", "njyo", "igiye"}
+VERSE_WORDS = {"umurongo", "imirongo", "murongo", "umulongo", "imilongo", "umunwa", "munwa", "imirwa"}
 LINKERS = {"cya", "ca", "cy", "wa", "ya", "ba", "iya", "y", "w", "rya", "bya", "ibya", "by"}
 FILLERS = {"ku", "mu", "na", "n", "kuri", "uhereye", "guhera", "kandi", "noneho"}
-RANGE_WORDS = {"-", "kugeza", "kugera", "kuzageza", "gushyika", "kugeze"}
+RANGE_WORDS = {"-", "kugeza", "kugera", "kuzageza", "gushyika", "kugeze", "ugeza", "ugeze", "geza", "kugezaho"}
 BOOK_INTRO = {"igitabo", "gitabo"}
 ORDINAL_BOOK_NUM = {"mbere": 1, "1": 1, "kabiri": 2, "2": 2, "gatatu": 3, "3": 3}
 
 MAX_CHAPTER = 150
 MAX_VERSE = 176
+ROMAN = {"ii": 2, "iii": 3, "iv": 4, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "xi": 11, "xii": 12}
 
 
 @dataclass
@@ -131,9 +132,10 @@ def _parse_range(tokens: list[str], j: int, verse: int) -> tuple[int, int] | Non
         if r and verse < r[0] <= MAX_VERSE:
             return r[0], k + r[1]
     elif k < len(tokens) and tokens[k] in {"na", "n"}:
-        r = _num(tokens, k + 1)
+        k2 = k + 2 if k + 1 < len(tokens) and tokens[k + 1] in {"uwa", "uwo", "wa", "uwe"} else k + 1
+        r = _num(tokens, k2)
         if r and r[0] == verse + 1:
-            return r[0], k + 1 + r[1]
+            return r[0], k2 + r[1]
     return None
 
 
@@ -175,7 +177,23 @@ def _parse_chapter_verse(tokens: list[str], j: int, allow_linker: bool):
             return None
         chapter, j = r[0], j + 1 + r[1]
     else:
-        return None
+        # bare spoken numbers: "Abaheburayo karindwi makumyabiri na gatatu",
+        # "Abefeso ii umurongo wa munani". Only accepted when a verse follows.
+        r = (ROMAN[tokens[j]], 1) if j < n and tokens[j] in ROMAN else parse_number(tokens, j, False)
+        if not r or not (1 <= r[0] <= MAX_CHAPTER):
+            return None
+        chapter, k = r[0], j + r[1]
+        v = _parse_verse_phrase(tokens, k)
+        if not v:
+            r2 = parse_number(tokens, k, False)
+            v = (r2[0], k + r2[1]) if r2 else None
+        if not v or not (1 <= v[0] <= MAX_VERSE):
+            return None
+        verse, j = v
+        rng = _parse_range(tokens, j, verse)
+        if rng:
+            return chapter, verse, rng[0], rng[1]
+        return chapter, verse, None, j
 
     if not (1 <= chapter <= MAX_CHAPTER):
         return None

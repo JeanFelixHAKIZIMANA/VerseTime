@@ -165,7 +165,7 @@ class Hub:
                 self._emitted_starts = {k - drop: v for k, v in self._emitted_starts.items() if k >= drop}
 
             recent = self.recent_text(40)
-            if self.quotes and not found_explicit:
+            if self.quotes and not found_explicit and not self._follow_reading(text):
                 self._check_quote(recent)
             if self.online:
                 hint = self.current.label if self.current else ""
@@ -184,9 +184,42 @@ class Hub:
                 break
         return " ".join(words[-n_words:])
 
+    def _on_screen(self, s: Suggestion) -> bool:
+        """Is this verse already part of what the projector shows?"""
+        c = self.current
+        return bool(c and not self.blank and c.osis == s.osis and c.chapter == s.chapter
+                    and c.verse <= s.verse and s.verse_end <= c.verse_end)
+
     def _is_current(self, s: Suggestion) -> bool:
         c = self.current
         return bool(c and (c.osis, c.chapter, c.verse, c.verse_end) == (s.osis, s.chapter, s.verse, s.verse_end))
+
+    FOLLOW_MIN_SCORE = 78
+
+    def _follow_reading(self, newest: str) -> bool:
+        """While a passage is on screen, first compare what was just said with the
+        verses on screen and the next two verses. If it matches, we know where the
+        reader is without searching the whole Bible. Returns True when handled."""
+        c = self.current
+        if not (c and not self.blank and self.settings.get("auto_follow", True)):
+            return False
+        ws = newest.split()
+        text = newest if len(ws) >= 4 else self.recent_text(8)
+        on_screen = self.bible.get_range(c.osis, c.chapter, c.verse, c.verse_end)
+        upcoming = self.bible.get_range(c.osis, c.chapter, c.verse_end + 1, c.verse_end + 2)
+        scored = self.quotes.score_verses(text, on_screen + upcoming)
+        if not scored or scored[0][0] < self.FOLLOW_MIN_SCORE:
+            return False
+        score, v = scored[0]
+        if v.verse > c.verse_end:
+            s = self.build("follow", c.osis, c.chapter, v.verse, None, score / 100.0,
+                           note=f"next verse {score:.0f}%")
+            if s:
+                self._recent_keys[(s.osis, s.chapter, s.verse, s.verse_end)] = time.time()
+                self.emit("suggestion", asdict(s))
+                self.suggestions.append(s)
+                self.extend_to(s)
+        return True  # still reading the passage on screen: no full search needed
 
     def _check_quote(self, recent: str) -> None:
         m = self.quotes.best_quote(recent, min_score=self.settings.get("quote_min_score", 82))
@@ -195,13 +228,16 @@ class Hub:
         v: Verse = m.verse
         s = self.build("quote", v.osis, v.chapter, v.verse, None, m.score / 100.0,
                        note=f"match {m.score:.0f}%")
-        if not s or self._is_current(s) or self._recently((s.osis, s.chapter, s.verse, s.verse_end), 90):
+        if not s or self._on_screen(s) or self._recently((s.osis, s.chapter, s.verse, s.verse_end), 90):
             return
         if self._continues(s):
             self._publish(s, False)
             self.extend_to(s)
             return
-        auto = self.settings.get("auto_show") == "all" and m.score >= 90
+        mode = self.settings.get("auto_show", "explicit")
+        auto = mode != "off" and (self._same_chapter(s)
+                                  or (mode == "all" and m.score >= 85)
+                                  or (m.score >= 90 and m.margin >= 5))
         self._publish(s, auto)
 
     def add_online_refs(self, refs: list[dict]) -> None:

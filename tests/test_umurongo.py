@@ -169,3 +169,29 @@ def test_backgrounds_api(bible, tmp_path):
 def test_chronicles_kinyarwanda(text, osis):
     refs, _ = find_references(text)
     assert refs and refs[0].osis == osis
+
+
+def test_follow_reading_next_verse(bible, tmp_path):
+    hub = Hub(bible, None, {"auto_show": "explicit", "display": {}}, QuoteIndex(bible, tmp_path))
+    hub.add_text("Zaburi 23:1", "typed")
+    assert hub.current.label.endswith("23:1")
+    hub.add_text("andyamisha mu cyanya cy ubwatsi bubisi")
+    assert hub.current.verse == 1 and hub.current.verse_end == 2
+
+
+def test_quote_auto_shown_and_not_shrunk(bible, tmp_path):
+    hub = Hub(bible, None, {"auto_show": "explicit", "display": {}}, QuoteIndex(bible, tmp_path))
+    hub.add_text("kandi tuzi yuko byose bifatanyiriza hamwe kugira ngo bigirire neza abakunda Imana")
+    assert hub.current and hub.current.osis == "Rom" and hub.current.verse == 28
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Abaheburayo karindwi makumyabiri nagatatu ugeza makumyabiri nagatanu", ("Heb", 7, 23, 25)),
+    ("Matayo karindwi, umunwa wa makumyabiri n'umwe", ("Matt", 7, 21, None)),
+    ("abefeso ii, umurongo wa munani n'uwacenda", ("Eph", 2, 8, 9)),
+    ("Tito, njyo cya gatatu murongo wa gatano", ("Titus", 3, 5, None)),
+    ("Yohana cumi na kane munwa gatandatu", ("John", 14, 6, None)),
+])
+def test_asr_style_references(text, expected):
+    refs, _ = find_references(text)
+    assert refs and (refs[0].osis, refs[0].chapter, refs[0].verse, refs[0].verse_end) == expected

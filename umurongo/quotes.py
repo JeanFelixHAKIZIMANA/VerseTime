@@ -119,6 +119,16 @@ class QuoteIndex:
             out.append(QuoteMatch(self.verses[vi], float(s), float(s - nxt)))
         return out
 
+    def score_verses(self, text: str, verses) -> list[tuple[float, object]]:
+        """Score `text` against a few given verses only (cheap; used to follow a reading)."""
+        qn = normalize(text)
+        out = []
+        for v in verses:
+            vt = normalize(v.text)
+            out.append((float(fuzz.partial_ratio(qn, vt)) if len(qn) >= 15 else 0.0, v))
+        out.sort(key=lambda x: -x[0])
+        return out
+
     def best_quote(self, recent_text: str, min_score: float = 82.0, min_words: int = 6) -> QuoteMatch | None:
         """Look for a verse being read aloud in the last part of the transcript."""
         ws = words(recent_text)

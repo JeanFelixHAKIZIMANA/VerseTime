@@ -22,7 +22,28 @@ def normalize(s: str) -> str:
 
 
 def tokenize(s: str) -> list[str]:
-    return _TOKEN_RE.findall(normalize(s))
+    return _split_glued(_TOKEN_RE.findall(normalize(s)))
+
+
+_GLUE_PREFIXES = ("na", "uwa", "wa", "cya", "ya", "kuwa", "ku")
+
+
+def _split_glued(tokens: list[str]) -> list[str]:
+    """Speech-to-text often glues small words onto numbers:
+    'nagatatu' -> 'na gatatu', "n'uwacenda" -> 'n uwa cyenda', 'wakane' -> 'wa kane'."""
+    out: list[str] = []
+    for t in tokens:
+        if t not in UNITS and t not in TENS_WORDS and not t.isdigit():
+            for p in _GLUE_PREFIXES:
+                rest = t[len(p):]
+                if t.startswith(p) and len(rest) >= 3 and (rest in UNITS or rest in TENS_WORDS):
+                    out.extend([p, rest])
+                    break
+            else:
+                out.append(t)
+        else:
+            out.append(t)
+    return out
 
 
 def words(s: str) -> list[str]:
@@ -39,11 +60,11 @@ for value, forms in {
     2: "kabiri abiri ebyiri zibiri ibiri bibiri kabili biri",
     3: "gatatu atatu eshatu itatu bitatu tatu",
     4: "kane ane enye ine bine",
-    5: "gatanu atanu eshanu itanu bitanu tanu",
-    6: "gatandatu atandatu esheshatu itandatu bitandatu tandatu",
+    5: "gatanu atanu eshanu itanu bitanu tanu gatano",
+    6: "gatandatu atandatu esheshatu itandatu bitandatu tandatu gatanatu",
     7: "karindwi arindwi irindwi birindwi ndwi",
     8: "umunani munani inani binani",
-    9: "icyenda cyenda",
+    9: "icyenda cyenda cenda icenda",
 }.items():
     for f in forms.split():
         UNITS[f] = value
