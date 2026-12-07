@@ -124,9 +124,9 @@ def _parse_verse_phrase(tokens: list[str], j: int) -> tuple[int, int] | None:
 
 def _parse_range(tokens: list[str], j: int, verse: int) -> tuple[int, int] | None:
     k = j
-    if k < len(tokens) and tokens[k] in RANGE_WORDS:
+    if k < len(tokens) and (tokens[k] in RANGE_WORDS or tokens[k].endswith(("geza", "geze"))):
         k += 1
-        while k < len(tokens) and (tokens[k] in {"ku", "kuri", "wa", "ya"} or tokens[k] in VERSE_WORDS):
+        while k < len(tokens) and (tokens[k] in {"ku", "kuri", "wa", "ya", "kuwa", "uwa"} or tokens[k] in VERSE_WORDS):
             k += 1
         r = _num(tokens, k)
         if r and verse < r[0] <= MAX_VERSE:
@@ -216,6 +216,12 @@ def _unknown_chapter_before(tokens: list[str], i: int) -> bool:
     for k in range(max(1, i - 4), i):
         if tokens[k - 1] in {"cya", "ca", "cy", "ya"} and parse_number(tokens, k, False) \
                 and (k < 2 or tokens[k - 2] not in VERSE_WORDS | CHAPTER_WORDS):
+            return True
+        # '... <unknown word> cumi na gatandatu umurongo wa 30': a chapter number
+        # said right before 'umurongo', after a word we did not understand
+        r = parse_number(tokens, k, False)
+        if r and k + r[1] == i and tokens[k - 1] not in VERSE_WORDS | CHAPTER_WORDS | LINKERS \
+                | RANGE_WORDS | {"na", "n", "ku", "kuri", "uwa"}:
             return True
     return False
 

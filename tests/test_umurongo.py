@@ -243,3 +243,20 @@ def test_listener_saves_audio(tmp_path):
     assert lst._safe_transcribe(np.zeros(16000, dtype=np.float32)) == "amen"
     assert (tmp_path / "rec" / "0001.wav").exists()
     assert "amen" in (tmp_path / "rec" / "transcripts.tsv").read_text()
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("yohana igice cya gatatu umurongowa cumi nagatandatu", ("John", 3, 16, None)),
+    ("abaheburayo karindwi makumyabiri nagatatuze makumyabiri nagatanu", ("Heb", 7, 23, 25)),
+    ("abaroma icumi umurongo wa cyenda kkageza kuwa cumi", ("Rom", 10, 9, 10)),
+])
+def test_offline_asr_style_references(text, expected):
+    refs, _ = find_references(text)
+    assert refs and (refs[0].osis, refs[0].chapter, refs[0].verse, refs[0].verse_end) == expected
+
+
+def test_no_context_ref_after_unknown_chapter_number():
+    from umurongo.refparser import Context
+    refs, _ = find_references("ibyakozwe n intumwa birikiya cumi na gatandatu umurongo wa mirongo itatu",
+                              Context("John", 3, 18))
+    assert all(r.osis != "John" for r in refs)

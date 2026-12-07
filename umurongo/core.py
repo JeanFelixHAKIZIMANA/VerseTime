@@ -154,6 +154,8 @@ class Hub:
                     self.extend_to(s)
                     continue
                 auto = self._auto_for(r.source, r.confidence) or self._same_chapter(s)
+                if r.verse is None and not self._same_chapter(s):
+                    auto = False  # "Yohana igice cya 3" alone: wait for the verse number
                 self._publish(s, auto and not self._is_current(s), replace)
             self.ctx = new_ctx
             if refs:

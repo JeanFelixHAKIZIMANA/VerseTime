@@ -28,11 +28,35 @@ def tokenize(s: str) -> list[str]:
 _GLUE_PREFIXES = ("na", "uwa", "wa", "cya", "ya", "kuwa", "ku")
 
 
+_RANGE_TAILS = ("kugeza", "geza", "ze")
+
+
 def _split_glued(tokens: list[str]) -> list[str]:
     """Speech-to-text often glues small words onto numbers:
-    'nagatatu' -> 'na gatatu', "n'uwacenda" -> 'n uwa cyenda', 'wakane' -> 'wa kane'."""
+    'nagatatu' -> 'na gatatu', "n'uwacenda" -> 'n uwa cyenda', 'wakane' -> 'wa kane',
+    'umurongowa' -> 'umurongo wa', 'gatatuze' -> 'gatatu kugeza'."""
     out: list[str] = []
     for t in tokens:
+        if t.endswith("wa") and t[:-2] in ("umurongo", "murongo", "umulongo"):
+            out.extend([t[:-2], "wa"])
+            continue
+        # number + "(ku)geza" glued: 'nagatatuze' -> 'na gatatu kugeza'
+        for tail in _RANGE_TAILS:
+            head = t[:-len(tail)]
+            if t.endswith(tail) and len(head) >= 3:
+                pre = "na" if head.startswith("na") and head[2:] in UNITS else ""
+                num = head[2:] if pre else head
+                if num in UNITS or num in TENS_WORDS:
+                    out.extend(([pre] if pre else []) + [num, "kugeza"])
+                    break
+        else:
+            out.extend(_split_one(t))
+    return out
+
+
+def _split_one(t: str) -> list[str]:
+    out: list[str] = []
+    for t in [t]:
         if t not in UNITS and t not in TENS_WORDS and not t.isdigit():
             for p in _GLUE_PREFIXES:
                 rest = t[len(p):]
