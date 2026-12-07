@@ -165,8 +165,19 @@ def cmd_run(args) -> None:
     from .songs import SongBook
     from .launcher import open_projector
 
+    from .splash import Splash
+
     cfg_path = Path(args.config) if args.config else CONFIG
     cfg = load_config(cfg_path)
+    host, port = args.host or cfg["host"], args.port or cfg["port"]
+    url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}"
+    # Loading screen at once; it turns into the real app when loading is done.
+    splash = Splash(host, port)
+    if splash.running:
+        if not args.no_browser:
+            webbrowser.open(url)
+        if args.projector:
+            threading.Thread(target=open_projector, args=(f"http://127.0.0.1:{port}/display",), daemon=True).start()
     bible_path = _resolve(cfg["bible"])
     if not bible_path:
         dbs = sorted(BIBLES.glob("*.db"))
@@ -255,13 +266,13 @@ def cmd_run(args) -> None:
     app = create_app(hub, lambda s: save_config(s, cfg_path), listener_ctl if engine else None,
                      bg_dir=DATA / "backgrounds", songs=SongBook(DATA / "songs"), data_dir=DATA,
                      api_key_fn=lambda: hub.settings.get("anthropic_api_key"))
-    if args.projector:
-        threading.Timer(2.0, lambda: open_projector(f"http://127.0.0.1:{args.port or cfg['port']}/display")).start()
-    host, port = args.host or cfg["host"], args.port or cfg["port"]
-    url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}"
+    if not splash.running:
+        if args.projector:
+            threading.Timer(2.0, lambda: open_projector(f"http://127.0.0.1:{port}/display")).start()
+        if not args.no_browser:
+            threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     print(f"\nOperator:  {url}/\nProjector: {url}/display   (drag to the projector, press F for full screen)\n")
-    if not args.no_browser:
-        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    splash.stop()
     uvicorn.run(app, host=host, port=port, log_level="warning")
 
 

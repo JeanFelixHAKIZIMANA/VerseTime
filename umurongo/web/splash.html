@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="rw">
+<head>
+<meta charset="utf-8">
+<title>Umurongo</title>
+<link rel="icon" href="/static/icon/umurongo.svg">
+<style>
+  html, body { margin:0; height:100%; }
+  body { background:radial-gradient(circle at 50% 40%, #5a1730 0%, #2a0815 70%); color:#fff4dc;
+         font-family:"Segoe UI","Noto Sans",Roboto,Helvetica,Arial,sans-serif;
+         display:flex; flex-direction:column; align-items:center; justify-content:center; overflow:hidden; }
+  .logo { width:min(30vmin,220px); height:auto; filter:drop-shadow(0 12px 30px rgba(0,0,0,.45)); animation:pop .7s ease-out both; }
+  h1 { font-size:min(9vmin,64px); font-weight:700; letter-spacing:.02em; margin:3vmin 0 1vmin; animation:fade .8s .2s ease-out both; }
+  .tag { font-size:min(2.6vmin,18px); color:#f5c542; opacity:.9; animation:fade .8s .35s ease-out both; }
+  .bar { width:min(36vmin,260px); height:4px; border-radius:2px; background:rgba(255,244,220,.15); margin-top:5vmin; overflow:hidden; }
+  .bar div { width:35%; height:100%; background:#f5c542; border-radius:2px; animation:slide 1.3s ease-in-out infinite; }
+  footer { position:fixed; bottom:4vmin; left:0; right:0; text-align:center; font-size:min(2.2vmin,15px); color:rgba(255,244,220,.65); letter-spacing:.04em; }
+  footer b { color:#fff4dc; font-weight:600; }
+  @keyframes pop { from { transform:scale(.8); opacity:0; } to { transform:scale(1); opacity:1; } }
+  @keyframes fade { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
+  @keyframes slide { from { transform:translateX(-110%); } to { transform:translateX(300%); } }
+</style>
+</head>
+<body>
+  <img class="logo" src="/static/icon/umurongo.svg" alt="">
+  <h1>Umurongo</h1>
+  <div class="tag" id="msg">Birimo gufunguka…</div>
+  <div class="bar"><div></div></div>
+  <footer>Built by <b>Ishyaka Tech</b></footer>
+<script>
+// Shown while the app loads the Bible and the speech model. When the real
+// app answers, open the page that was asked for (operator or projector).
+const shownAt = Date.now(), MIN_MS = 1800;
+async function check() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    if (r.ok && "display" in await r.json()) {
+      setTimeout(() => location.replace(location.pathname === "/splash" ? "/" : location.href),
+                 Math.max(0, MIN_MS - (Date.now() - shownAt)));
+      return;
+    }
+  } catch (e) { /* still loading */ }
+  setTimeout(check, 500);
+}
+check();
+</script>
+</body>
+</html>

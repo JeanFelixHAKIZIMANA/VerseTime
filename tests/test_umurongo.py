@@ -328,3 +328,21 @@ def test_plan_songs_summary_api(bible, tmp_path):
     txt = format_summary("07/12/2026", {"topic": "Kwizera", "remember": ["a", "b"], "practice": "Gusenga"},
                          ["Yohana 3:16"])
     assert "Kwizera" in txt and "Gusenga" in txt and "Yohana 3:16" in txt
+
+
+def test_splash_server():
+    import socket
+    import urllib.error
+    import urllib.request
+    from umurongo.splash import Splash
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    sp = Splash("127.0.0.1", port)
+    try:
+        html = urllib.request.urlopen(f"http://127.0.0.1:{port}/display").read().decode()
+        assert "Ishyaka Tech" in html and "Umurongo" in html
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state")
+        assert urllib.request.urlopen(f"http://127.0.0.1:{port}/static/icon/umurongo.svg").read().startswith(b"<svg")
+    finally:
+        sp.stop()
+    assert not sp.running
