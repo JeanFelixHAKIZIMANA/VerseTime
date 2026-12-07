@@ -63,6 +63,7 @@ DEFAULTS = {
                 "bg_change_s": 0},       # random mode: also change every N seconds (0 = only on new scripture)
     "host": "127.0.0.1",
     "port": 8765,
+    "auto_listen": False,        # start listening as soon as the app opens
     "anthropic_api_key": None,   # for the online helper and the sermon summary (or ANTHROPIC_API_KEY)
 }
 
@@ -249,7 +250,7 @@ def cmd_run(args) -> None:
             time.sleep(0.25)
 
     threading.Thread(target=level_loop, daemon=True).start()
-    if engine is not None and (args.listen or args.wav):
+    if engine is not None and (args.listen or args.wav or cfg.get("auto_listen")):
         listener_ctl("start")
 
     # the whole service transcript is kept in data/sermons/ (for the summary and for review)

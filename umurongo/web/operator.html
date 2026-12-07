@@ -137,6 +137,7 @@
             <option value="online">Online only</option>
             <option value="offline">Offline only (this computer)</option>
           </select></label>
+        <label><input type="checkbox" id="autoListen"> Start listening when the app opens</label>
         <label><input type="checkbox" id="saveAudio"> Save speech recordings (to compare online vs offline)</label>
         <label>Auto-show
           <select id="autoShow" style="width:auto">
@@ -278,6 +279,7 @@ function renderSpeech(sp, st) {
 }
 
 function renderSettings(st) {
+  $("autoListen").checked = !!st.auto_listen;
   $("apiKeyV").textContent = st.anthropic_api_key ? "saved ✓" : "";
   const dd = st.display || {};
   renderSpeech(S.speech, st);
@@ -362,6 +364,7 @@ $("bgDim").oninput = e => saveSetting({ display: { bg_dim: parseFloat(e.target.v
 $("bgEvery").onchange = e => saveSetting({ display: { bg_change_s: parseInt(e.target.value) } });
 $("autoShow").onchange = e => saveSetting({ auto_show: e.target.value });
 $("asrMode").onchange = async e => { await saveSetting({ asr: { mode: e.target.value } }); const st = await api("/api/state"); S.speech = st.speech; renderSpeech(S.speech, S.settings); setListen(st.listening); };
+$("autoListen").onchange = e => saveSetting({ auto_listen: e.target.checked });
 $("saveAudio").onchange = e => saveSetting({ asr: { save_audio: e.target.checked } });
 $("quoteBar").oninput = e => { $("quoteBarV").textContent = e.target.value + "%"; };
 $("quoteBar").onchange = e => saveSetting({ quote_show_score: parseInt(e.target.value) });

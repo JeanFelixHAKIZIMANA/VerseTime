@@ -47,8 +47,10 @@ Linux/macOS: `./install.sh`, then `./start.sh`.
 
 `install.bat` puts an **Umurongo** icon on the Desktop (or run
 `create_shortcut.bat`). It starts the app with offline speech, opens the
-projector screen full screen on the second display (Edge or Chrome) and starts
-listening. Same as `start.bat --projector --offline --listen`.
+projector screen full screen on the second display (Edge or Chrome). It does
+not start listening: press **🎙 Tangira kumva** when the service starts, or tick
+**Start listening when the app opens** in Settings. Same as
+`start.bat --projector --offline` (add `--listen` to start listening at once).
 
 ### Sermon plan
 
