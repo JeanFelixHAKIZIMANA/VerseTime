@@ -17,7 +17,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      # No actions/checkout: it does not support this repository's sha256 git format.
+      - name: Get the export script
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p tools
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/${{ github.repository }}/contents/tools/export_nemo_kinyarwanda.py" > tools/export_nemo_kinyarwanda.py
+          head -3 tools/export_nemo_kinyarwanda.py
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -44,7 +52,8 @@ jobs:
         run: |
           cd out/rw-conformer-ctc
           tag=asr-rw-conformer-ctc-v1
+          export GH_REPO=${{ github.repository }}
           gh release delete "$tag" -y --cleanup-tag || true
-          gh release create "$tag" model.onnx model.int8.onnx vocab.txt config.json \
+          gh release create "$tag" --target main model.onnx model.int8.onnx vocab.txt config.json \
             --title "Offline Kinyarwanda speech model" \
             --notes "NVIDIA stt_rw_conformer_ctc_large (CC-BY-4.0) exported to ONNX for onnx-asr. Put the files in models/rw-conformer-ctc."
