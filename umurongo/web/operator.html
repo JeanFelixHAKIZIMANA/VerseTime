@@ -137,6 +137,7 @@
             <option value="online">Online only</option>
             <option value="offline">Offline only (this computer)</option>
           </select></label>
+        <label>Sound input <select id="audioIn" style="width:auto;max-width:230px"><option value="">Windows default</option></select> <span class="link" id="audioInRefresh" title="Look again for plugged-in devices">↻</span></label>
         <label><input type="checkbox" id="autoListen"> Start listening when the app opens</label>
         <label><input type="checkbox" id="saveAudio"> Save speech recordings (to compare online vs offline)</label>
         <label>Auto-show
@@ -315,6 +316,7 @@ async function load() {
   loadBackgrounds();
   setOnline(S.online);
   renderPlan(S.plan || await api("/api/plan"), true);
+  loadInputs();
   loadSongs();
 }
 function setOnline(st) { $("onlinePill").textContent = st === "ready" ? "Online helper on" : (st === "off" ? "Offline" : "Online: " + st); $("onlinePill").classList.toggle("on", st === "ready"); }
@@ -364,6 +366,15 @@ $("bgDim").oninput = e => saveSetting({ display: { bg_dim: parseFloat(e.target.v
 $("bgEvery").onchange = e => saveSetting({ display: { bg_change_s: parseInt(e.target.value) } });
 $("autoShow").onchange = e => saveSetting({ auto_show: e.target.value });
 $("asrMode").onchange = async e => { await saveSetting({ asr: { mode: e.target.value } }); const st = await api("/api/state"); S.speech = st.speech; renderSpeech(S.speech, S.settings); setListen(st.listening); };
+async function loadInputs() {
+  const r = await api("/api/inputs"), sel = $("audioIn");
+  sel.innerHTML = '<option value="">Windows default</option>' +
+    r.inputs.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  if (r.selected && !r.inputs.includes(r.selected)) sel.innerHTML += `<option value="${esc(r.selected)}">${esc(r.selected)} (not connected)</option>`;
+  sel.value = r.selected || "";
+}
+$("audioInRefresh").onclick = loadInputs;  // a mixer plugged in after start
+$("audioIn").onchange = e => saveSetting({ asr: { input_device: e.target.value || null } });
 $("autoListen").onchange = e => saveSetting({ auto_listen: e.target.checked });
 $("saveAudio").onchange = e => saveSetting({ asr: { save_audio: e.target.checked } });
 $("quoteBar").oninput = e => { $("quoteBarV").textContent = e.target.value + "%"; };

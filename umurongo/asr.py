@@ -316,7 +316,7 @@ class Listener:
         import sounddevice as sd  # optional dependency
         seg = self._segmenter()
         block = int(SAMPLE_RATE * 0.1)
-        dev = self.cfg.get("input_device")
+        dev = resolve_input_device(self.cfg.get("input_device"))
         with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
                             blocksize=block, device=dev) as stream:
             log.info("listening on microphone %s", sd.query_devices(dev, "input")["name"])
@@ -435,3 +435,37 @@ class Listener:
 def list_input_devices() -> list[str]:
     import sounddevice as sd
     return [f"{i}: {d['name']}" for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] > 0]
+
+
+def input_device_names() -> list[str]:
+    """Sound inputs (microphones, mixer / USB audio interfaces), each name once.
+    Windows lists every device once per sound system (MME, WASAPI...): keep the
+    default system's entries first."""
+    import sounddevice as sd
+    try:
+        default_api = sd.query_hostapis(sd.default.hostapi)["name"]
+    except Exception:
+        default_api = None
+    devs = [d for d in sd.query_devices() if d["max_input_channels"] > 0]
+    devs.sort(key=lambda d: sd.query_hostapis(d["hostapi"])["name"] != default_api)
+    out: list[str] = []
+    for d in devs:
+        if d["name"] not in out and "mapper" not in d["name"].lower():
+            out.append(d["name"])
+    return out
+
+
+def resolve_input_device(want):
+    """Saved input (a name, an index, or None for the Windows default) -> sounddevice index."""
+    if want in (None, "", "default"):
+        return None
+    if isinstance(want, int) or str(want).isdigit():
+        return int(want)
+    import sounddevice as sd
+    devs = list(enumerate(sd.query_devices()))
+    for exact in (True, False):
+        for i, d in devs:
+            if d["max_input_channels"] > 0 and (d["name"] == want if exact else str(want).lower() in d["name"].lower()):
+                return i
+    log.warning("sound input %r not found, using the default", want)
+    return None

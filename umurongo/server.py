@@ -298,6 +298,11 @@ def create_app(hub: Hub, save_settings=None, listener_ctl=None, bg_dir: Path | N
         return {"ok": True, "settings": hub.settings,
                 "online": hub.online.status if hub.online else "off"}
 
+    @app.get("/api/inputs")
+    def inputs():
+        return {"inputs": (listener_ctl("inputs") or []) if listener_ctl else [],
+                "selected": (hub.settings.get("asr") or {}).get("input_device")}
+
     @app.post("/api/listen")
     def listen(body: dict):
         if not listener_ctl:

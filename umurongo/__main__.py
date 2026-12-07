@@ -219,6 +219,7 @@ def cmd_run(args) -> None:
             return bool(lst and lst.running)
         if action == "start" and not (lst and lst.running):
             asr_cfg["save_audio"] = hub.settings["asr"].get("save_audio", False)
+            asr_cfg["input_device"] = hub.settings["asr"].get("input_device")
             asr_cfg["_recording_dir"] = str(DATA / "recordings" / time.strftime("%Y-%m-%d_%H%M%S"))
             lst = Listener(engine, lambda txt: hub.add_text(txt, "asr"), asr_cfg, prompt_fn)
             lst.on_error = lambda msg: hub.emit("asr_error", {"error": msg})
@@ -227,6 +228,13 @@ def cmd_run(args) -> None:
             state["listener"] = lst
         elif action == "stop" and lst:
             lst.stop()
+        elif action == "inputs":
+            try:
+                from .asr import input_device_names
+                return input_device_names()
+            except Exception as e:
+                print("Cannot list sound inputs:", e)
+                return []
         elif action == "info":
             return {"online": bool(engine.online), "offline": bool(engine.offline), "mode": engine.mode,
                     "online_name": engine.online.name if engine.online else None,

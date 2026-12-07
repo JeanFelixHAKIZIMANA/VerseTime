@@ -346,3 +346,22 @@ def test_splash_server():
     finally:
         sp.stop()
     assert not sp.running
+
+
+def test_inputs_api(bible):
+    from fastapi.testclient import TestClient
+    from umurongo.server import create_app
+    hub = Hub(bible, None, {"display": {}, "asr": {"mode": "offline"}})
+    calls = []
+    def ctl(a):
+        calls.append(a)
+        return ["Microphone (Realtek)", "Line In (USB Audio CODEC)"] if a == "inputs" else False
+    c = TestClient(create_app(hub, listener_ctl=ctl))
+    assert c.get("/api/inputs").json()["inputs"][1].startswith("Line In")
+    c.post("/api/settings", json={"asr": {"input_device": "Line In (USB Audio CODEC)"}})
+    assert c.get("/api/inputs").json()["selected"] == "Line In (USB Audio CODEC)" and "apply" in calls
+
+
+def test_resolve_input_device_default():
+    from umurongo.asr import resolve_input_device
+    assert resolve_input_device(None) is None and resolve_input_device("") is None and resolve_input_device("3") == 3
