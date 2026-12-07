@@ -20,6 +20,7 @@ WEB = Path(__file__).parent / "web"
 BUILTIN_BG = WEB / "backgrounds"
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".bmp", ".avif"}
 MAX_UPLOAD = 25 * 1024 * 1024
+NO_CACHE = {"Cache-Control": "no-store"}  # always load the newest page after an update
 
 
 def _safe_name(name: str) -> str:
@@ -57,11 +58,11 @@ def create_app(hub: Hub, save_settings=None, listener_ctl=None, bg_dir: Path | N
 
     @app.get("/")
     def operator():
-        return FileResponse(WEB / "operator.html")
+        return FileResponse(WEB / "operator.html", headers=NO_CACHE)
 
     @app.get("/display")
     def display():
-        return FileResponse(WEB / "display.html")
+        return FileResponse(WEB / "display.html", headers=NO_CACHE)
 
     app.mount("/static", StaticFiles(directory=WEB), name="static")
 
