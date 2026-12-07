@@ -90,10 +90,10 @@ def test_hub_flow(bible, tmp_path):
     hub.add_text("reka dusome mu gitabo cya Yohana,")
     hub.add_text("igice cya gatatu umurongo wa cumi na gatandatu")
     assert hub.current and hub.current.label == "Yohana 3:16"
-    # preacher reads the next verse aloud: display follows
+    # preacher reads the next verse aloud: it is added below, 3:16 stays
     hub.add_text("Kuko Imana itatumye Umwana wayo mu isi gucira abari mu isi ho iteka")
-    assert hub.current.label == "Yohana 3:17"
-    assert hub.step(-1) and hub.current.label == "Yohana 3:16"
+    assert hub.current.label == "Yohana 3:16-17"
+    assert hub.step(-1) and hub.current.label == "Yohana 3:15-16"
     hub.clear()
     assert hub.display_state()["blank"]
 
@@ -129,3 +129,19 @@ def test_json(tmp_path):
     j = tmp_path / "b.json"
     j.write_text(json.dumps([{"book": "Yohana", "chapter": 3, "verse": 16, "text": "Kuko"}]))
     assert import_bible(j, tmp_path / "j.db", "J").get("John", 3, 16).text == "Kuko"
+
+
+def test_verses_accumulate(tmp_path):
+    rows = "\n".join(f"EPH,6,{v},verse {v} text" for v in range(1, 10))
+    src = tmp_path / "e.csv"
+    src.write_text("book,chapter,verse,text\n" + rows)
+    hub = Hub(import_bible(src, tmp_path / "e.db", "E"), None, {"auto_show": "explicit", "max_verses": 4}, None)
+    hub.add_text("Abefeso igice cya gatandatu umurongo wa mbere")
+    hub.add_text("umurongo wa kabiri")
+    hub.add_text("n umurongo wa gatatu")
+    assert hub.current.label == "Abefeso 6:1-3"
+    hub.add_text("umurongo wa kane")
+    hub.add_text("umurongo wa gatanu")
+    assert hub.current.label == "Abefeso 6:2-5"   # oldest scrolls off at 4
+    hub.step(1)
+    assert hub.current.label == "Abefeso 6:3-6"

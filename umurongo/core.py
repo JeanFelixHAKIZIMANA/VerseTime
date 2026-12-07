@@ -18,7 +18,7 @@ from .textutil import tokenize
 log = logging.getLogger("umurongo.core")
 _ids = itertools.count(1)
 
-MAX_VERSES_ON_SCREEN = 3
+MAX_VERSES_ON_SCREEN = 4  # default; settings["max_verses"] overrides
 
 
 @dataclass
@@ -148,7 +148,13 @@ class Hub:
                     continue
                 found_explicit = True
                 self._emitted_starts[gs] = s.id if replace is None else replace
-                self._publish(s, self._auto_for(r.source, r.confidence) and not self._is_current(s), replace)
+                if self._continues(s):
+                    # "... umurongo wa kabiri" while verse 1 is on screen: add it below
+                    self._publish(s, False, replace)
+                    self.extend_to(s)
+                    continue
+                auto = self._auto_for(r.source, r.confidence) or self._same_chapter(s)
+                self._publish(s, auto and not self._is_current(s), replace)
             self.ctx = new_ctx
             if refs:
                 self.ctx_time = time.time()
@@ -191,10 +197,11 @@ class Hub:
                        note=f"match {m.score:.0f}%")
         if not s or self._is_current(s) or self._recently((s.osis, s.chapter, s.verse, s.verse_end), 90):
             return
-        c = self.current
-        follows = bool(c and c.osis == s.osis and c.chapter == s.chapter and c.verse_end < s.verse <= c.verse_end + 2)
-        auto = (self.settings.get("auto_follow", True) and follows) or (
-            self.settings.get("auto_show") == "all" and m.score >= 90)
+        if self._continues(s):
+            self._publish(s, False)
+            self.extend_to(s)
+            return
+        auto = self.settings.get("auto_show") == "all" and m.score >= 90
         self._publish(s, auto)
 
     def add_online_refs(self, refs: list[dict]) -> None:
@@ -207,10 +214,34 @@ class Hub:
                     self._publish(s, False)
 
     # --- projector control -------------------------------------------------
+    def max_verses(self) -> int:
+        return max(1, int(self.settings.get("max_verses") or MAX_VERSES_ON_SCREEN))
+
+    def _same_chapter(self, s: Suggestion) -> bool:
+        c = self.current
+        return bool(c and not self.blank and c.osis == s.osis and c.chapter == s.chapter)
+
+    def _continues(self, s: Suggestion) -> bool:
+        """Is `s` the next verse(s) after what is on screen (reading on)?"""
+        c = self.current
+        return bool(self.settings.get("auto_follow", True) and self._same_chapter(s)
+                    and c.verse_end < s.verse_end and c.verse <= s.verse <= c.verse_end + 2)
+
+    def extend_to(self, s: Suggestion) -> None:
+        """Keep the verses already on screen and add the new ones below them.
+        When there are more than `max_verses`, the oldest scroll off the top."""
+        c = self.current
+        end = max(c.verse_end, s.verse_end)
+        start = max(c.verse, end - self.max_verses() + 1)
+        ext = self.build(s.kind, s.osis, s.chapter, start, end, s.confidence, s.note)
+        if ext:
+            self.show(ext)
+
     def show(self, s: Suggestion) -> None:
         with self.lock:
-            if len(s.verses) > MAX_VERSES_ON_SCREEN:
-                s = self.build(s.kind, s.osis, s.chapter, s.verse, s.verse + MAX_VERSES_ON_SCREEN - 1,
+            n = self.max_verses()
+            if len(s.verses) > n:
+                s = self.build(s.kind, s.osis, s.chapter, s.verse, s.verse + n - 1,
                                s.confidence, s.note) or s
             self.current = s
             self.blank = False
@@ -240,7 +271,15 @@ class Hub:
         nb = self.bible.neighbour(c.osis, c.chapter, anchor, direction)
         if not nb:
             return False
-        s = self.build("manual", nb.osis, nb.chapter, nb.verse, None, 1.0)
+        if direction > 0 and nb.osis == c.osis and nb.chapter == c.chapter:
+            # Next: add the next verse below, the oldest scrolls off when full
+            start = max(c.verse, nb.verse - self.max_verses() + 1)
+            s = self.build("manual", nb.osis, nb.chapter, start, nb.verse, 1.0)
+        elif direction < 0 and nb.osis == c.osis and nb.chapter == c.chapter:
+            # Prev: move the window back one verse
+            s = self.build("manual", nb.osis, nb.chapter, nb.verse, c.verse_end - 1 if c.verse_end > c.verse else nb.verse, 1.0)
+        else:
+            s = self.build("manual", nb.osis, nb.chapter, nb.verse, None, 1.0)
         if s:
             self.show(s)
         return bool(s)

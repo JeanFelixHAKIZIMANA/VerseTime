@@ -49,6 +49,7 @@ DEFAULTS = {
     },
     "auto_show": "explicit",
     "auto_follow": True,
+    "max_verses": 4,             # verses kept on screen while reading on
     "online": False,
     "quote_min_score": 82,
     "context_timeout_s": 300,

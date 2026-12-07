@@ -88,7 +88,9 @@
             <option value="all">Everything confident</option>
             <option value="off">Off: I choose every verse</option>
           </select></label>
-        <label><input type="checkbox" id="autoFollow"> Follow along when the next verse is read</label>
+        <label><input type="checkbox" id="autoFollow"> Follow along: add the next verse below when it is read or named</label>
+        <label>Verses on screen
+          <select id="maxVerses" style="width:auto"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
         <label><input type="checkbox" id="showSecondary"> Show second translation</label>
         <label><input type="checkbox" id="online"> Online helper (catches paraphrases; needs internet)</label>
         <label>Text size <input type="range" id="fontScale" min="0.6" max="1.6" step="0.05" style="width:140px"></label>
@@ -154,6 +156,7 @@ function renderDisplay(d) {
 function renderSettings(st) {
   $("autoShow").value = st.auto_show || "explicit";
   $("autoFollow").checked = st.auto_follow !== false;
+  $("maxVerses").value = String(st.max_verses || 4);
   $("showSecondary").checked = (st.display || {}).show_secondary !== false;
   $("online").checked = !!st.online;
   $("fontScale").value = (st.display || {}).font_scale || 1;
@@ -214,6 +217,7 @@ $("search").addEventListener("input", e => {
 const saveSetting = (obj) => api("/api/settings", obj).then(r => setOnline(r.online));
 $("autoShow").onchange = e => saveSetting({ auto_show: e.target.value });
 $("autoFollow").onchange = e => saveSetting({ auto_follow: e.target.checked });
+$("maxVerses").onchange = e => saveSetting({ max_verses: parseInt(e.target.value) });
 $("showSecondary").onchange = e => saveSetting({ display: { show_secondary: e.target.checked } });
 $("online").onchange = e => saveSetting({ online: e.target.checked });
 $("fontScale").oninput = e => saveSetting({ display: { font_scale: parseFloat(e.target.value) } });
