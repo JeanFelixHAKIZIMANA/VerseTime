@@ -1,0 +1,112 @@
+"""Text normalisation and Kinyarwanda number-word parsing."""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+_TOKEN_RE = re.compile(r"\d+|[a-z]+|[:\-]")
+
+
+def strip_accents(s: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
+
+
+def normalize(s: str) -> str:
+    """Lowercase, strip accents, turn apostrophes/punctuation into spaces."""
+    s = strip_accents(s).lower()
+    s = s.replace("–", "-").replace("—", "-")
+    s = re.sub(r"[’‘'`ʼ]", " ", s)       # n'Intumwa -> n intumwa
+    s = re.sub(r"(?<=\d)\s*[.:]\s*(?=\d)", ":", s)       # 3.16 / 3 : 16 -> 3:16
+    s = re.sub(r"[^a-z0-9:\-]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def tokenize(s: str) -> list[str]:
+    return _TOKEN_RE.findall(normalize(s))
+
+
+def words(s: str) -> list[str]:
+    return re.findall(r"[a-z]+", normalize(s))
+
+
+# --- Kinyarwanda numbers -------------------------------------------------
+# Units appear with different noun-class prefixes depending on the noun they
+# count (imirongo ibiri, ibice bibiri, inshuro ebyiri ...) and in ordinal
+# form (igice cya kabiri). We accept every common form.
+UNITS: dict[str, int] = {}
+for value, forms in {
+    1: "rimwe imwe umwe mwe limwe",
+    2: "kabiri abiri ebyiri zibiri ibiri bibiri kabili biri",
+    3: "gatatu atatu eshatu itatu bitatu tatu",
+    4: "kane ane enye ine bine",
+    5: "gatanu atanu eshanu itanu bitanu tanu",
+    6: "gatandatu atandatu esheshatu itandatu bitandatu tandatu",
+    7: "karindwi arindwi irindwi birindwi ndwi",
+    8: "umunani munani inani binani",
+    9: "icyenda cyenda",
+}.items():
+    for f in forms.split():
+        UNITS[f] = value
+
+ORDINAL_ONE = {"mbere", "ubanza"}  # "cya mbere" = first
+TENS_WORDS = {"icumi": 10, "cumi": 10, "makumyabiri": 20, "makumyabili": 20}
+HUNDRED_WORDS = {"ijana": 100}
+AND_WORDS = {"na", "n"}
+
+
+def parse_number(tokens: list[str], i: int, allow_ordinal_one: bool = True) -> tuple[int, int] | None:
+    """Parse a number starting at tokens[i].
+
+    Returns (value, tokens_consumed) or None. Handles digits and words such
+    as "cumi na gatandatu" (16), "makumyabiri n eshatu" (23),
+    "mirongo itatu na kabiri" (32), "ijana na mirongo itanu" (150).
+    """
+    n = len(tokens)
+    if i >= n:
+        return None
+    t = tokens[i]
+    if t.isdigit():
+        return int(t), 1
+    if allow_ordinal_one and t in ORDINAL_ONE:
+        return 1, 1
+
+    total = 0
+    j = i
+    stage = 0  # 0 = expect hundreds, 1 = tens, 2 = units, 3 = done
+
+    def skip_and(k: int) -> int:
+        return k + 1 if k < n and tokens[k] in AND_WORDS else k
+
+    # hundreds
+    if j < n and tokens[j] in HUNDRED_WORDS:
+        total += 100
+        j += 1
+        stage = 1
+    elif j + 1 < n and tokens[j] == "amajana" and tokens[j + 1] in UNITS:
+        total += 100 * UNITS[tokens[j + 1]]
+        j += 2
+        stage = 1
+
+    # tens
+    k = skip_and(j) if stage == 1 else j
+    if k < n and tokens[k] in TENS_WORDS:
+        total += TENS_WORDS[tokens[k]]
+        j = k + 1
+        stage = 2
+    elif k + 1 < n and tokens[k] == "mirongo" and tokens[k + 1] in UNITS and UNITS[tokens[k + 1]] >= 2:
+        total += 10 * UNITS[tokens[k + 1]]
+        j = k + 2
+        stage = 2
+
+    # units
+    k = skip_and(j) if stage in (1, 2) else j
+    if k < n and tokens[k] in UNITS:
+        total += UNITS[tokens[k]]
+        j = k + 1
+    elif k < n and tokens[k].isdigit() and stage in (1, 2):
+        total += int(tokens[k])
+        j = k + 1
+
+    if j == i:
+        return None
+    return total, j - i

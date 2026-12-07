@@ -1,0 +1,276 @@
+"""Find spoken or written Bible references in Kinyarwanda text.
+
+Handles, for example:
+    "Yohana 3:16", "Yohana 3 16", "1 Abakorinto 13:4-7"
+    "Yohana igice cya gatatu umurongo wa cumi na gatandatu"
+    "Abakorinto ya mbere igice cya cumi na gatatu"
+    "Icya kabiri cy'Abami igice cya 5"
+    "Zaburi ya makumyabiri n'eshatu"
+    "... umurongo wa cumi na karindwi"   (uses the book/chapter in context)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from rapidfuzz import fuzz, process
+
+from .books import BOOKS, BY_OSIS, NUMBERED_BASES
+from .textutil import UNITS, parse_number, tokenize
+
+CHAPTER_WORDS = {"igice", "umutwe", "ibice", "igise"}
+VERSE_WORDS = {"umurongo", "imirongo", "murongo", "umulongo", "imilongo"}
+LINKERS = {"cya", "ca", "cy", "wa", "ya", "ba", "iya", "y", "w", "rya"}
+FILLERS = {"ku", "mu", "na", "n", "kuri", "uhereye", "guhera", "kandi", "noneho"}
+RANGE_WORDS = {"-", "kugeza", "kugera", "kuzageza", "gushyika", "kugeze"}
+BOOK_INTRO = {"igitabo", "gitabo"}
+ORDINAL_BOOK_NUM = {"mbere": 1, "1": 1, "kabiri": 2, "2": 2, "gatatu": 3, "3": 3}
+
+MAX_CHAPTER = 150
+MAX_VERSE = 176
+
+
+@dataclass
+class Reference:
+    osis: str
+    chapter: int
+    verse: int | None = None
+    verse_end: int | None = None
+    start: int = 0           # token index where the reference begins
+    end: int = 0             # token index after the reference
+    confidence: float = 1.0
+    source: str = "explicit"  # explicit | context
+
+    @property
+    def key(self) -> tuple:
+        return (self.osis, self.chapter, self.verse, self.verse_end)
+
+    def label(self) -> str:
+        b = BY_OSIS[self.osis]
+        s = f"{b.kin} {self.chapter}"
+        if self.verse:
+            s += f":{self.verse}"
+            if self.verse_end and self.verse_end != self.verse:
+                s += f"-{self.verse_end}"
+        return s
+
+
+@dataclass
+class Context:
+    """What the speaker is currently talking about (book/chapter/verse)."""
+    osis: str | None = None
+    chapter: int | None = None
+    verse: int | None = None
+
+
+# --- alias index -----------------------------------------------------------
+# entry = ("book", osis) or ("base", base_name)
+_INDEX: dict[tuple[str, ...], tuple[str, str]] = {}
+
+
+def _add(name: str, entry: tuple[str, str]) -> None:
+    toks = tuple(t for t in tokenize(name) if not t.isdigit())
+    if toks and toks not in _INDEX:
+        _INDEX[toks] = entry
+
+
+for _base in NUMBERED_BASES:
+    _add(_base, ("base", _base))
+for _b in BOOKS:
+    if _b.osis[0].isdigit():
+        continue
+    for _name in (_b.kin, *_b.aliases):
+        _add(_name, ("book", _b.osis))
+
+_MAX_ALIAS_LEN = max(len(k) for k in _INDEX)
+# Single-token names long enough to fuzzy-match ASR misspellings.
+_FUZZY_KEYS = {k[0]: v for k, v in _INDEX.items() if len(k) == 1 and len(k[0]) >= 5}
+_FUZZY_LIST = list(_FUZZY_KEYS)
+
+
+def _match_book(tokens: list[str], i: int) -> tuple[tuple[str, str], int, float] | None:
+    for ln in range(min(_MAX_ALIAS_LEN, len(tokens) - i), 0, -1):
+        key = tuple(tokens[i:i + ln])
+        if key in _INDEX:
+            return _INDEX[key], ln, 1.0
+    t = tokens[i]
+    if len(t) >= 5 and t.isalpha():
+        hit = process.extractOne(t, _FUZZY_LIST, scorer=fuzz.ratio, score_cutoff=84)
+        if hit:
+            return _FUZZY_KEYS[hit[0]], 1, hit[1] / 100.0
+    return None
+
+
+def _num(tokens: list[str], i: int) -> tuple[int, int] | None:
+    return parse_number(tokens, i, allow_ordinal_one=True)
+
+
+def _parse_verse_phrase(tokens: list[str], j: int) -> tuple[int, int] | None:
+    """'[ku] umurongo [wa] NUMBER' -> (verse, new_j)."""
+    k = j
+    skipped = 0
+    while k < len(tokens) and tokens[k] in FILLERS and skipped < 2:
+        k += 1
+        skipped += 1
+    if k < len(tokens) and tokens[k] in VERSE_WORDS:
+        k += 1
+        if k < len(tokens) and tokens[k] in LINKERS:
+            k += 1
+        r = _num(tokens, k)
+        if r:
+            return r[0], k + r[1]
+    return None
+
+
+def _parse_range(tokens: list[str], j: int, verse: int) -> tuple[int, int] | None:
+    k = j
+    if k < len(tokens) and tokens[k] in RANGE_WORDS:
+        k += 1
+        while k < len(tokens) and (tokens[k] in {"ku", "kuri", "wa", "ya"} or tokens[k] in VERSE_WORDS):
+            k += 1
+        r = _num(tokens, k)
+        if r and verse < r[0] <= MAX_VERSE:
+            return r[0], k + r[1]
+    elif k < len(tokens) and tokens[k] in {"na", "n"}:
+        r = _num(tokens, k + 1)
+        if r and r[0] == verse + 1:
+            return r[0], k + 1 + r[1]
+    return None
+
+
+def _parse_chapter_verse(tokens: list[str], j: int, allow_linker: bool):
+    """Parse chapter (and optional verse/range) starting at j.
+
+    Returns (chapter, verse, verse_end, new_j) or None.
+    """
+    n = len(tokens)
+    chapter = None
+    if j < n and tokens[j].isdigit():
+        chapter = int(tokens[j])
+        j += 1
+        if j + 1 < n and tokens[j] == ":" and tokens[j + 1].isdigit():
+            verse = int(tokens[j + 1])
+            j += 2
+            rng = _parse_range(tokens, j, verse)
+            if rng:
+                return chapter, verse, rng[0], rng[1]
+            return chapter, verse, None, j
+        if j < n and tokens[j].isdigit():
+            verse = int(tokens[j])
+            j += 1
+            rng = _parse_range(tokens, j, verse)
+            if rng:
+                return chapter, verse, rng[0], rng[1]
+            return chapter, verse, None, j
+    elif j < n and tokens[j] in CHAPTER_WORDS:
+        k = j + 1
+        if k < n and tokens[k] in LINKERS:
+            k += 1
+        r = _num(tokens, k)
+        if not r:
+            return None
+        chapter, j = r[0], k + r[1]
+    elif allow_linker and j + 1 < n and tokens[j] in LINKERS:
+        r = _num(tokens, j + 1)
+        if not r:
+            return None
+        chapter, j = r[0], j + 1 + r[1]
+    else:
+        return None
+
+    if not (1 <= chapter <= MAX_CHAPTER):
+        return None
+    v = _parse_verse_phrase(tokens, j)
+    if v and 1 <= v[0] <= MAX_VERSE:
+        verse, j = v
+        rng = _parse_range(tokens, j, verse)
+        if rng:
+            return chapter, verse, rng[0], rng[1]
+        return chapter, verse, None, j
+    return chapter, None, None, j
+
+
+def _prefix_number(tokens: list[str], i: int) -> tuple[int, int] | None:
+    """Book number said before the name: '1 Abakorinto', 'icya kabiri cya Samweli'."""
+    if i >= 1 and tokens[i - 1] in ("1", "2", "3"):
+        return int(tokens[i - 1]), i - 1
+    if i >= 3 and tokens[i - 3] in ("icya", "igitabo", "ica") and tokens[i - 1] in ("cya", "cy", "ca"):
+        n = ORDINAL_BOOK_NUM.get(tokens[i - 2])
+        if n:
+            return n, i - 3
+    return None
+
+
+def find_references(text_or_tokens, ctx: Context | None = None) -> tuple[list[Reference], Context]:
+    """Return references found in the text and the updated context."""
+    tokens = tokenize(text_or_tokens) if isinstance(text_or_tokens, str) else list(text_or_tokens)
+    ctx = Context(ctx.osis, ctx.chapter, ctx.verse) if ctx else Context()
+    refs: list[Reference] = []
+    n = len(tokens)
+    i = 0
+    while i < n:
+        m = _match_book(tokens, i)
+        if m:
+            (kind, val), ln, conf = m
+            start = i
+            j = i + ln
+            osis = None
+            if kind == "book":
+                osis = val
+            else:
+                mapping = NUMBERED_BASES[val]
+                pref = _prefix_number(tokens, i)
+                if pref and pref[0] in mapping:
+                    osis, start = mapping[pref[0]], pref[1]
+                else:
+                    # suffix: "Abakorinto ya mbere", "Petero iya 2", "Yohana wa mbere"
+                    if j + 1 < n and tokens[j] in LINKERS and tokens[j + 1] in ORDINAL_BOOK_NUM:
+                        num = ORDINAL_BOOK_NUM[tokens[j + 1]]
+                        after = _parse_chapter_verse(tokens, j + 2, allow_linker=False)
+                        if after and num in mapping:
+                            osis, j = mapping[num], j + 2
+                    if osis is None:
+                        if val in ("yohana", "yohani", "yoana", "yohane"):
+                            osis = "John"
+                        else:
+                            osis = mapping[1]
+                            conf *= 0.8
+            cv = _parse_chapter_verse(tokens, j, allow_linker=True)
+            if cv:
+                ch, vs, ve, j2 = cv
+                refs.append(Reference(osis, ch, vs, ve, start, j2, conf, "explicit"))
+                ctx = Context(osis, ch, vs)
+                i = j2
+                continue
+            if i >= 1 and tokens[i - 1] in BOOK_INTRO:
+                ctx = Context(osis, None, None)   # "mu gitabo cya Yesaya" ...
+            i = j
+            continue
+
+        t = tokens[i]
+        # "igice cya gatanu [umurongo wa 3]" with book from context
+        if t in CHAPTER_WORDS and ctx.osis:
+            cv = _parse_chapter_verse(tokens, i, allow_linker=False)
+            if cv:
+                ch, vs, ve, j2 = cv
+                refs.append(Reference(ctx.osis, ch, vs, ve, i, j2, 0.8, "context"))
+                ctx = Context(ctx.osis, ch, vs)
+                i = j2
+                continue
+        # "umurongo wa 17" with book+chapter from context
+        if t in VERSE_WORDS and ctx.osis and ctx.chapter:
+            v = _parse_verse_phrase(tokens, i)
+            if v and 1 <= v[0] <= MAX_VERSE:
+                vs, j2 = v
+                rng = _parse_range(tokens, j2, vs)
+                ve = None
+                if rng:
+                    ve, j2 = rng
+                refs.append(Reference(ctx.osis, ctx.chapter, vs, ve, i, j2, 0.75, "context"))
+                ctx = Context(ctx.osis, ctx.chapter, vs)
+                i = j2
+                continue
+        i += 1
+    return refs, ctx
+
+
+__all__ = ["Reference", "Context", "find_references", "UNITS"]

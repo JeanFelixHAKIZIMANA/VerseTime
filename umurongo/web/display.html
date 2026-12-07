@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="rw">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Umurongo · Projector</title>
+<style>
+  :root { --bg: #000; --fg: #fff; --accent: #f5c542; --scale: 1; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font-family: "Segoe UI", "Noto Sans", Roboto, Helvetica, Arial, sans-serif; overflow: hidden; cursor: none; }
+  #stage { position: absolute; inset: 4vh 5vw; display: flex; flex-direction: column; justify-content: center;
+    transition: opacity .35s ease; }
+  #stage.hidden { opacity: 0; }
+  #text { font-size: calc(5.2vh * var(--scale)); line-height: 1.32; font-weight: 500; text-wrap: pretty; }
+  #text sup { color: var(--accent); font-size: .55em; margin-right: .25em; font-weight: 700; }
+  #secondary { margin-top: 2.5vh; font-size: calc(3vh * var(--scale)); line-height: 1.3; opacity: .72; }
+  #secondary:empty { display: none; }
+  #ref { margin-top: 3.5vh; font-size: calc(4vh * var(--scale)); color: var(--accent); font-weight: 700; letter-spacing: .02em; }
+  #ref small { color: var(--fg); opacity: .55; font-weight: 400; font-size: .6em; margin-left: .8em; }
+  #hint { position: fixed; bottom: 1vh; right: 1vw; font-size: 12px; opacity: .35; cursor: default; }
+  #conn { position: fixed; top: 8px; right: 10px; width: 10px; height: 10px; border-radius: 50%; background: #c33; display: none; }
+</style>
+</head>
+<body>
+<div id="stage" class="hidden">
+  <div id="text"></div>
+  <div id="secondary"></div>
+  <div id="ref"></div>
+</div>
+<div id="conn" title="Disconnected"></div>
+<div id="hint">Kanda F / double-click: full screen</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const stage = $("stage");
+
+function esc(s) { return s.replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])); }
+
+function fit() {
+  // shrink text until it fits the screen
+  const t = $("text"); let scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--user-scale") || 1);
+  document.documentElement.style.setProperty("--scale", scale);
+  let guard = 0;
+  while (stage.scrollHeight > stage.clientHeight + 2 && scale > 0.35 && guard++ < 40) {
+    scale *= 0.94; document.documentElement.style.setProperty("--scale", scale);
+  }
+}
+
+function render(d) {
+  const st = d.style || {};
+  const root = document.documentElement.style;
+  root.setProperty("--bg", st.background || "#000");
+  root.setProperty("--fg", st.color || "#fff");
+  root.setProperty("--accent", st.accent || "#f5c542");
+  root.setProperty("--user-scale", st.font_scale || 1);
+  stage.style.textAlign = st.align || "left";
+  if (d.blank || !d.suggestion) { stage.classList.add("hidden"); return; }
+  const s = d.suggestion;
+  const showNums = s.verses.length > 1;
+  stage.classList.add("hidden");
+  setTimeout(() => {
+    $("text").innerHTML = s.verses.map(v => (showNums ? `<sup>${v.v}</sup>` : "") + esc(v.text)).join(" ");
+    $("secondary").innerHTML = (st.show_secondary !== false && s.secondary && s.secondary.length)
+      ? s.secondary.map(v => (showNums ? `<sup>${v.v}</sup>` : "") + esc(v.text)).join(" ") : "";
+    $("ref").innerHTML = esc(s.label) + (st.show_version !== false && d.bible ? `<small>${esc(d.bible)}</small>` : "");
+    fit();
+    stage.classList.remove("hidden");
+  }, 180);
+}
+
+let last = null;
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => { $("conn").style.display = "none"; };
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === "display") { last = m.data; render(m.data); } };
+  ws.onclose = () => { $("conn").style.display = "block"; setTimeout(connect, 1500); };
+  setInterval(() => { if (ws.readyState === 1) ws.send("ping"); }, 20000);
+}
+connect();
+window.addEventListener("resize", () => last && render(last));
+function full() { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
+document.addEventListener("keydown", e => { if (e.key === "f" || e.key === "F") full(); });
+document.addEventListener("dblclick", full);
+setTimeout(() => $("hint").style.display = "none", 8000);
+</script>
+</body>
+</html>

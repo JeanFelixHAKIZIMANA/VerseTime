@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="rw">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Umurongo · Operator</title>
+<style>
+  :root { --bg:#f4f2ee; --panel:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#e3e0da; --accent:#1f5eff; --ok:#1a7f4b; --warn:#b26a00; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI","Noto Sans",Roboto,Helvetica,Arial,sans-serif; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
+  header h1 { font-size:17px; margin:0 8px 0 0; }
+  .pill { font-size:12px; padding:3px 9px; border-radius:99px; background:#eceae5; color:var(--muted); }
+  .pill.on { background:#dff3e8; color:var(--ok); }
+  main { flex:1; display:grid; grid-template-columns: 1fr 1.25fr 1.1fr; gap:12px; padding:12px; min-height:0; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; display:flex; flex-direction:column; min-height:0; }
+  section h2 { font-size:13px; text-transform:none; color:var(--muted); margin:0; padding:10px 12px; border-bottom:1px solid var(--line); font-weight:600; display:flex; justify-content:space-between; align-items:center; }
+  .scroll { overflow:auto; padding:10px 12px; flex:1; }
+  #transcript p { margin:0 0 8px; line-height:1.45; }
+  #transcript p.typed { color:var(--muted); font-style:italic; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:8px; cursor:pointer; }
+  .card:hover { border-color:#b9c8ff; }
+  .card.new { animation: flash 1.2s ease; }
+  @keyframes flash { from { background:#fff6d6; } to { background:#fff; } }
+  .card .top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .card .ref { font-weight:700; }
+  .card .txt { color:#333; font-size:14px; margin-top:4px; line-height:1.4; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+  .tag { font-size:11px; padding:2px 7px; border-radius:99px; background:#eef2ff; color:var(--accent); white-space:nowrap; }
+  .tag.quote { background:#fff2df; color:var(--warn); }
+  .tag.online { background:#f1e9ff; color:#6a3fc2; }
+  .tag.context { background:#e8f6ef; color:var(--ok); }
+  button { font:inherit; font-size:14px; border:1px solid var(--line); background:#fff; border-radius:7px; padding:7px 12px; cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button:hover { filter:brightness(.97); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  input[type=text], select { font:inherit; font-size:14px; padding:7px 10px; border:1px solid var(--line); border-radius:7px; width:100%; }
+  #preview { background:#000; color:#fff; border-radius:8px; aspect-ratio:16/9; padding:14px 18px; display:flex; flex-direction:column; justify-content:center; overflow:hidden; font-size:14px; line-height:1.35; }
+  #preview .r { color:#f5c542; font-weight:700; margin-top:8px; }
+  #preview.blank { opacity:.35; }
+  .controls { padding:10px 12px; display:flex; flex-direction:column; gap:10px; border-top:1px solid var(--line); }
+  label { font-size:13px; color:var(--muted); display:flex; gap:6px; align-items:center; }
+  #meter { width:70px; height:6px; background:#eceae5; border-radius:3px; overflow:hidden; }
+  #meter div { height:100%; width:0; background:var(--ok); transition: width .15s; }
+  kbd { font-size:11px; border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 4px; color:var(--muted); }
+  .muted { color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Umurongo</h1>
+  <span id="bibleName" class="pill">…</span>
+  <button id="listenBtn">🎙 Tangira kumva</button>
+  <span id="listenPill" class="pill">Mic off</span>
+  <span id="onlinePill" class="pill">Offline</span>
+  <span style="flex:1"></span>
+  <button onclick="window.open('/display','umurongo-display','popup')">Open projector screen</button>
+</header>
+<main>
+  <section>
+    <h2>Transcript <span class="muted">live</span></h2>
+    <div id="transcript" class="scroll"></div>
+    <div class="controls">
+      <input id="typeIn" type="text" placeholder="Type or paste what is said (e.g. Yohana igice cya 3 umurongo wa 16)">
+    </div>
+  </section>
+  <section>
+    <h2>Detected verses <span class="muted"><kbd>Enter</kbd> show newest</span></h2>
+    <div id="suggestions" class="scroll"></div>
+    <div class="controls">
+      <input id="search" type="text" placeholder="Search: Yohana 3:16, Zaburi 23, or words from a verse  ( / )">
+      <div id="results"></div>
+    </div>
+  </section>
+  <section>
+    <h2>On the projector</h2>
+    <div class="scroll">
+      <div id="preview" class="blank"><div id="pText">—</div><div class="r" id="pRef"></div></div>
+      <div class="row" style="margin-top:10px">
+        <button onclick="api('/api/step',{dir:-1})">◀ Prev <kbd>←</kbd></button>
+        <button onclick="api('/api/step',{dir:1})">Next ▶ <kbd>→</kbd></button>
+        <button onclick="api('/api/clear',{})">Blank <kbd>B</kbd></button>
+      </div>
+      <h3 style="font-size:13px;color:var(--muted);margin:18px 0 8px">Settings</h3>
+      <div style="display:flex;flex-direction:column;gap:9px">
+        <label>Auto-show
+          <select id="autoShow" style="width:auto">
+            <option value="explicit">Spoken references (Yohana 3:16)</option>
+            <option value="all">Everything confident</option>
+            <option value="off">Off: I choose every verse</option>
+          </select></label>
+        <label><input type="checkbox" id="autoFollow"> Follow along when the next verse is read</label>
+        <label><input type="checkbox" id="showSecondary"> Show second translation</label>
+        <label><input type="checkbox" id="online"> Online helper (catches paraphrases; needs internet)</label>
+        <label>Text size <input type="range" id="fontScale" min="0.6" max="1.6" step="0.05" style="width:140px"></label>
+        <label>Align
+          <select id="align" style="width:auto"><option value="left">Left</option><option value="center">Center</option></select></label>
+      </div>
+    </div>
+    <div class="controls"><div class="row"><span class="muted">Mic level</span><div id="meter"><div></div></div></div></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let S = { settings: {} }, newest = null, listening = false;
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+  return r.json();
+}
+
+function addTranscript(e) {
+  const p = document.createElement("p");
+  if (e.source === "typed") p.className = "typed";
+  p.textContent = e.text;
+  const box = $("transcript"); const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.appendChild(p);
+  while (box.children.length > 200) box.firstChild.remove();
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+const KIND = { explicit: "Reference", context: "Reference (context)", quote: "Quoted", online: "Online", manual: "Manual", search: "Search" };
+function card(s, isNew) {
+  const d = document.createElement("div");
+  d.className = "card" + (isNew ? " new" : ""); d.dataset.id = s.id;
+  d.innerHTML = `<div class="top"><span class="ref">${esc(s.label)}</span>
+    <span class="tag ${s.kind}">${KIND[s.kind] || s.kind} · ${Math.round(s.confidence * 100)}%</span></div>
+    <div class="txt">${esc(s.verses.map(v => v.text).join(" "))}</div>
+    ${s.note ? `<div class="muted" style="margin-top:4px">${esc(s.note)}</div>` : ""}`;
+  d.onclick = () => api("/api/show", { id: s.id }).then(r => { if (!r.ok) api("/api/show", { osis: s.osis, chapter: s.chapter, verse: s.verse, verse_end: s.verse_end }); });
+  return d;
+}
+
+function addSuggestion(s, isNew) {
+  const box = $("suggestions");
+  const existing = box.querySelector(`[data-id="${s.id}"]`);
+  const c = card(s, isNew);
+  if (existing) existing.replaceWith(c); else box.prepend(c);
+  while (box.children.length > 40) box.lastChild.remove();
+  newest = s;
+}
+
+function renderDisplay(d) {
+  const p = $("preview");
+  if (d.blank || !d.suggestion) { p.classList.add("blank"); }
+  else {
+    p.classList.remove("blank");
+    $("pText").textContent = d.suggestion.verses.map(v => v.text).join(" ");
+    $("pRef").textContent = d.suggestion.label;
+  }
+  $("bibleName").textContent = d.bible + (d.secondary_bible ? " + " + d.secondary_bible : "");
+}
+
+function renderSettings(st) {
+  $("autoShow").value = st.auto_show || "explicit";
+  $("autoFollow").checked = st.auto_follow !== false;
+  $("showSecondary").checked = (st.display || {}).show_secondary !== false;
+  $("online").checked = !!st.online;
+  $("fontScale").value = (st.display || {}).font_scale || 1;
+  $("align").value = (st.display || {}).align || "left";
+}
+
+function setListen(on, available) {
+  listening = on;
+  $("listenPill").textContent = on ? "Listening" : (available === false ? "No speech engine" : "Mic off");
+  $("listenPill").classList.toggle("on", on);
+  $("listenBtn").textContent = on ? "⏸ Hagarika" : "🎙 Tangira kumva";
+}
+
+async function load() {
+  S = await api("/api/state");
+  $("transcript").innerHTML = ""; $("suggestions").innerHTML = "";
+  S.transcript.forEach(addTranscript);
+  S.suggestions.forEach(s => addSuggestion(s, false));
+  renderDisplay(S.display); renderSettings(S.settings); setListen(S.listening);
+  setOnline(S.online);
+}
+function setOnline(st) { $("onlinePill").textContent = st === "ready" ? "Online helper on" : (st === "off" ? "Offline" : "Online: " + st); $("onlinePill").classList.toggle("on", st === "ready"); }
+
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === "transcript") addTranscript(m.data);
+    else if (m.type === "suggestion") addSuggestion(m.data, true);
+    else if (m.type === "display") renderDisplay(m.data);
+    else if (m.type === "level") $("meter").firstElementChild.style.width = Math.min(100, m.data.level * 1500) + "%";
+  };
+  ws.onclose = () => setTimeout(connect, 1500);
+  ws.onopen = load;
+  setInterval(() => { if (ws.readyState === 1) ws.send("ping"); }, 20000);
+}
+connect();
+
+$("listenBtn").onclick = async () => {
+  const r = await api("/api/listen", { on: !listening });
+  if (r.ok) setListen(r.listening); else { setListen(false, false); alert(r.error); }
+};
+$("typeIn").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.value.trim()) { api("/api/text", { text: e.target.value }); e.target.value = ""; } });
+
+let t = null;
+$("search").addEventListener("input", e => {
+  clearTimeout(t); const q = e.target.value.trim();
+  if (!q) { $("results").innerHTML = ""; return; }
+  t = setTimeout(async () => {
+    const res = await api("/api/search?q=" + encodeURIComponent(q));
+    $("results").innerHTML = ""; res.slice(0, 5).forEach(s => $("results").appendChild(card(s, false)));
+    if (!res.length) $("results").innerHTML = '<div class="muted">No match</div>';
+  }, 250);
+});
+
+const saveSetting = (obj) => api("/api/settings", obj).then(r => setOnline(r.online));
+$("autoShow").onchange = e => saveSetting({ auto_show: e.target.value });
+$("autoFollow").onchange = e => saveSetting({ auto_follow: e.target.checked });
+$("showSecondary").onchange = e => saveSetting({ display: { show_secondary: e.target.checked } });
+$("online").onchange = e => saveSetting({ online: e.target.checked });
+$("fontScale").oninput = e => saveSetting({ display: { font_scale: parseFloat(e.target.value) } });
+$("align").onchange = e => saveSetting({ display: { align: e.target.value } });
+
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") { if (e.key === "Escape") e.target.blur(); return; }
+  if (e.key === "ArrowRight") api("/api/step", { dir: 1 });
+  else if (e.key === "ArrowLeft") api("/api/step", { dir: -1 });
+  else if (e.key === "b" || e.key === "B") api("/api/clear", {});
+  else if (e.key === "Enter" && newest) api("/api/show", { id: newest.id });
+  else if (e.key === "/") { e.preventDefault(); $("search").focus(); }
+});
+</script>
+</body>
+</html>

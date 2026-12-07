@@ -1,0 +1,20 @@
+[project]
+name = "umurongo"
+version = "0.1.0"
+description = "Offline Kinyarwanda speech-to-text that finds Bible verses in a sermon and shows them on the projector"
+requires-python = ">=3.10"
+dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "websockets>=12", "rapidfuzz>=3.6", "numpy>=1.24"]
+
+[project.optional-dependencies]
+mic = ["sounddevice>=0.4.6"]
+whisper = ["faster-whisper>=1.1"]
+onnx = ["onnx-asr[cpu,hub]>=0.12"]
+online = ["anthropic>=2.0"]
+
+[project.scripts]
+umurongo = "umurongo.__main__:main"
+
+[tool.setuptools]
+packages = ["umurongo"]
+[tool.setuptools.package-data]
+umurongo = ["web/*"]

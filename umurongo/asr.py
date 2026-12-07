@@ -1,0 +1,217 @@
+"""Speech-to-text engines and microphone capture.
+
+Engines (all run fully offline once the model files are on disk):
+  * "whisper"  - faster-whisper (CTranslate2). Use a Kinyarwanda fine-tune,
+                 e.g. Sunbird/faster-whisper-51-african-languages (accurate,
+                 wants a GPU or a fast CPU) or a converted whisper-small
+                 Kinyarwanda model (light, runs on a modest laptop CPU).
+  * "onnx"     - onnx-asr with an exported NVIDIA NeMo Kinyarwanda Conformer
+                 (stt_rw_conformer_ctc_large, ~120M params, fast on CPU).
+  * "none"     - no speech; type or paste text in the operator screen.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+log = logging.getLogger("umurongo.asr")
+SAMPLE_RATE = 16000
+
+
+class Engine:
+    name = "base"
+
+    def transcribe(self, audio: np.ndarray, prompt: str = "") -> str:  # float32 mono 16 kHz
+        raise NotImplementedError
+
+
+class WhisperEngine(Engine):
+    name = "whisper"
+
+    def __init__(self, model: str, device: str = "auto", compute_type: str = "int8",
+                 language: str | None = "rw", beam_size: int = 1):
+        from faster_whisper import WhisperModel  # optional dependency
+        self.model = WhisperModel(model, device=device, compute_type=compute_type)
+        # Some fine-tunes re-use another language token for Kinyarwanda;
+        # they ship a language_map.json (e.g. {"kin": "ps"}).
+        lm = Path(model) / "language_map.json"
+        if lm.exists():
+            mapping = json.loads(lm.read_text())
+            language = mapping.get("kin", language)
+        self.language = language
+        self.beam_size = beam_size
+
+    def transcribe(self, audio: np.ndarray, prompt: str = "") -> str:
+        segments, _ = self.model.transcribe(
+            audio, language=self.language, beam_size=self.beam_size, vad_filter=False,
+            condition_on_previous_text=False, initial_prompt=prompt or None,
+        )
+        return " ".join(s.text.strip() for s in segments).strip()
+
+
+class OnnxEngine(Engine):
+    name = "onnx"
+
+    def __init__(self, model_type: str, model_dir: str, quantization: str | None = None):
+        import onnx_asr  # optional dependency
+        self.model = onnx_asr.load_model(model_type, model_dir, quantization=quantization)
+
+    def transcribe(self, audio: np.ndarray, prompt: str = "") -> str:
+        out = self.model.recognize(audio, sample_rate=SAMPLE_RATE)
+        return out if isinstance(out, str) else str(out)
+
+
+def make_engine(cfg: dict) -> Engine | None:
+    kind = cfg.get("engine", "none")
+    if kind == "whisper":
+        return WhisperEngine(cfg["whisper_model"], cfg.get("device", "auto"),
+                             cfg.get("compute_type", "int8"), cfg.get("language", "rw"),
+                             cfg.get("beam_size", 1))
+    if kind == "onnx":
+        return OnnxEngine(cfg.get("onnx_model_type", "nemo-conformer-ctc"), cfg["onnx_model_dir"],
+                          cfg.get("onnx_quantization"))
+    return None
+
+
+class Segmenter:
+    """Cuts a live audio stream into utterances using an energy threshold.
+
+    An utterance ends after `silence_s` of quiet, or at `max_s` seconds, so
+    text keeps flowing even when a preacher speaks without pauses.
+    """
+
+    def __init__(self, silence_s: float = 0.6, max_s: float = 8.0, min_s: float = 1.0,
+                 threshold: float | None = None):
+        self.silence_s, self.max_s, self.min_s = silence_s, max_s, min_s
+        self.threshold = threshold
+        self.noise = 0.003
+        self.buf: list[np.ndarray] = []
+        self.voiced = 0.0
+        self.quiet = 0.0
+        self.total = 0.0
+
+    def feed(self, block: np.ndarray) -> np.ndarray | None:
+        dur = len(block) / SAMPLE_RATE
+        rms = float(np.sqrt(np.mean(block ** 2)) + 1e-9)
+        thr = self.threshold or max(0.006, self.noise * 3)
+        speaking = rms > thr
+        if not speaking:  # track background noise level
+            self.noise = 0.95 * self.noise + 0.05 * rms
+        if speaking or self.buf:
+            self.buf.append(block)
+            self.total += dur
+            if speaking:
+                self.voiced += dur
+                self.quiet = 0.0
+            else:
+                self.quiet += dur
+        end = (self.quiet >= self.silence_s and self.total >= self.min_s) or self.total >= self.max_s
+        if self.buf and end:
+            audio = np.concatenate(self.buf)
+            voiced = self.voiced
+            self.buf, self.voiced, self.quiet, self.total = [], 0.0, 0.0, 0.0
+            if voiced >= 0.3:
+                return audio
+        elif self.buf and not speaking and self.voiced == 0 and self.quiet > 1.0:
+            self.buf, self.quiet, self.total = [], 0.0, 0.0
+        return None
+
+
+class Listener:
+    """Microphone (or WAV file) -> utterances -> engine -> on_text callback."""
+
+    def __init__(self, engine: Engine, on_text: Callable[[str], None], cfg: dict,
+                 prompt_fn: Callable[[], str] | None = None):
+        self.engine, self.on_text, self.cfg = engine, on_text, cfg
+        self.prompt_fn = prompt_fn or (lambda: "")
+        self.q: queue.Queue = queue.Queue()
+        self.running = False
+        self.level = 0.0
+        self._threads: list[threading.Thread] = []
+
+    def start(self, wav_path: str | None = None):
+        self.running = True
+        src = self._wav_loop if wav_path else self._mic_loop
+        args = (wav_path,) if wav_path else ()
+        self._threads = [threading.Thread(target=src, args=args, daemon=True),
+                         threading.Thread(target=self._asr_loop, daemon=True)]
+        for t in self._threads:
+            t.start()
+
+    def stop(self):
+        self.running = False
+
+    def _segmenter(self) -> Segmenter:
+        return Segmenter(self.cfg.get("silence_s", 0.6), self.cfg.get("max_segment_s", 8.0),
+                         threshold=self.cfg.get("vad_threshold"))
+
+    def _mic_loop(self):
+        import sounddevice as sd  # optional dependency
+        seg = self._segmenter()
+        block = int(SAMPLE_RATE * 0.1)
+        dev = self.cfg.get("input_device")
+        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
+                            blocksize=block, device=dev) as stream:
+            while self.running:
+                data, _ = stream.read(block)
+                mono = data[:, 0].copy()
+                self.level = float(np.sqrt(np.mean(mono ** 2)))
+                utt = seg.feed(mono)
+                if utt is not None:
+                    self.q.put(utt)
+
+    def _wav_loop(self, path: str):
+        """Play a WAV file in real time (for rehearsals and testing)."""
+        import wave
+        with wave.open(path) as w:
+            sr, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
+            raw = w.readframes(w.getnframes())
+        dtype = {1: np.int8, 2: np.int16, 4: np.int32}[sw]
+        audio = np.frombuffer(raw, dtype=dtype).astype(np.float32) / float(np.iinfo(dtype).max)
+        if ch > 1:
+            audio = audio.reshape(-1, ch).mean(axis=1)
+        if sr != SAMPLE_RATE:
+            idx = np.linspace(0, len(audio) - 1, int(len(audio) * SAMPLE_RATE / sr))
+            audio = np.interp(idx, np.arange(len(audio)), audio).astype(np.float32)
+        seg = self._segmenter()
+        block = int(SAMPLE_RATE * 0.1)
+        for k in range(0, len(audio), block):
+            if not self.running:
+                break
+            chunk = audio[k:k + block]
+            self.level = float(np.sqrt(np.mean(chunk ** 2)))
+            utt = seg.feed(chunk)
+            if utt is not None:
+                self.q.put(utt)
+            time.sleep(0.1 if self.cfg.get("wav_realtime", True) else 0)
+        self.q.put(np.zeros(SAMPLE_RATE // 2, dtype=np.float32))
+
+    def _asr_loop(self):
+        while self.running:
+            try:
+                audio = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if not np.any(audio):
+                continue
+            t0 = time.time()
+            try:
+                text = self.engine.transcribe(audio, self.prompt_fn())
+            except Exception:  # keep running during a service
+                log.exception("ASR failed")
+                continue
+            log.info("ASR %.1fs audio in %.1fs: %s", len(audio) / SAMPLE_RATE, time.time() - t0, text)
+            if text:
+                self.on_text(text)
+
+
+def list_input_devices() -> list[str]:
+    import sounddevice as sd
+    return [f"{i}: {d['name']}" for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] > 0]

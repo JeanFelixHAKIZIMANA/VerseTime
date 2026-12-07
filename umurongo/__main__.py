@@ -1,0 +1,279 @@
+"""Umurongo command line.
+
+    python -m umurongo run                 start the app (operator + projector pages)
+    python -m umurongo import FILE --name "Bibiliya Yera"
+    python -m umurongo detect "Yohana igice cya gatatu umurongo wa 16"
+    python -m umurongo transcribe sermon.wav
+    python -m umurongo devices             list microphones
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import logging
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+BIBLES = DATA / "bibles"
+CONFIG = DATA / "config.json"
+
+DEFAULTS = {
+    "bible": None,               # path to primary .db (Kinyarwanda); default: first in data/bibles
+    "secondary_bible": None,     # optional second translation shown under the first
+    "asr": {
+        "engine": "auto",        # auto | whisper | onnx | none
+        "whisper_model": "models/whisper-rw",
+        "device": "auto",
+        "compute_type": "int8",
+        "language": None,        # read from the model's language_map.json when present
+        "beam_size": 1,
+        "onnx_model_type": "nemo-conformer-ctc",
+        "onnx_model_dir": "models/rw-conformer-ctc",
+        "onnx_quantization": None,
+        "input_device": None,
+        "silence_s": 0.6,
+        "max_segment_s": 8.0,
+        "vad_threshold": None,
+    },
+    "auto_show": "explicit",
+    "auto_follow": True,
+    "online": False,
+    "quote_min_score": 82,
+    "context_timeout_s": 300,
+    "display": {"font_scale": 1.0, "align": "left", "background": "#000000", "color": "#ffffff",
+                "accent": "#f5c542", "show_secondary": True, "show_version": True},
+    "host": "127.0.0.1",
+    "port": 8765,
+}
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load_config(path: Path) -> dict:
+    cfg = DEFAULTS
+    if path.exists():
+        cfg = _merge(DEFAULTS, json.loads(path.read_text(encoding="utf-8")))
+    return copy.deepcopy(cfg)
+
+
+def save_config(cfg: dict, path: Path = CONFIG) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _resolve(p: str | None) -> Path | None:
+    if not p:
+        return None
+    q = Path(p)
+    return q if q.is_absolute() else ROOT / q
+
+
+def _pick_engine(asr_cfg: dict) -> dict:
+    cfg = dict(asr_cfg)
+    for key in ("whisper_model", "onnx_model_dir"):
+        r = _resolve(cfg.get(key))
+        if r and r.exists():
+            cfg[key] = str(r)
+    if cfg["engine"] == "auto":
+        if Path(cfg["whisper_model"]).exists():
+            cfg["engine"] = "whisper"
+        elif Path(cfg["onnx_model_dir"]).exists():
+            cfg["engine"] = "onnx"
+        else:
+            cfg["engine"] = "none"
+    return cfg
+
+
+def cmd_run(args) -> None:
+    import uvicorn
+
+    from .asr import Listener, make_engine
+    from .bible import Bible
+    from .core import Hub
+    from .online import OnlineAssistant
+    from .quotes import QuoteIndex
+    from .server import create_app
+
+    cfg_path = Path(args.config) if args.config else CONFIG
+    cfg = load_config(cfg_path)
+    bible_path = _resolve(cfg["bible"])
+    if not bible_path:
+        dbs = sorted(BIBLES.glob("*.db"))
+        if not dbs:
+            sys.exit("No Bible found. Import one first:  python -m umurongo import <file> --name \"Bibiliya Yera\"")
+        bible_path = dbs[0]
+    bible = Bible(bible_path)
+    secondary = Bible(_resolve(cfg["secondary_bible"])) if cfg.get("secondary_bible") else None
+    print(f"Bible: {bible.name} ({bible.count()} verses)")
+    t = time.time()
+    qi = QuoteIndex(bible, cache_dir=DATA / "cache")
+    print(f"Verse index ready in {time.time() - t:.1f}s")
+
+    hub = Hub(bible, secondary, cfg, qi)
+    online = OnlineAssistant(hub.add_online_refs)
+    hub.online = online
+    if cfg.get("online"):
+        print("Online helper:", online.enable(True))
+
+    asr_cfg = _pick_engine(cfg["asr"])
+    engine = None
+    if asr_cfg["engine"] != "none":
+        print(f"Loading speech model ({asr_cfg['engine']}) ...")
+        try:
+            engine = make_engine(asr_cfg)
+        except Exception as e:  # missing package or model: keep running in typing mode
+            print(f"  Could not load speech model: {e}\n  Continuing without speech (type text instead).")
+    else:
+        print("No speech model found; running in typing mode. See README: 'Speech models'.")
+
+    state = {"listener": None}
+
+    def prompt_fn() -> str:
+        # A short hint helps Whisper spell book names and 'igice/umurongo' correctly.
+        return "Yohana igice cya gatatu umurongo wa cumi na gatandatu. " + hub.recent_text(25)
+
+    def listener_ctl(action: str):
+        if engine is None:
+            return False
+        lst = state["listener"]
+        if action == "status":
+            return bool(lst and lst.running)
+        if action == "start" and not (lst and lst.running):
+            lst = Listener(engine, lambda txt: hub.add_text(txt, "asr"), asr_cfg, prompt_fn)
+            lst.start(args.wav)
+            state["listener"] = lst
+        elif action == "stop" and lst:
+            lst.stop()
+        return bool(state["listener"] and state["listener"].running)
+
+    def level_loop():
+        while True:
+            lst = state["listener"]
+            if lst and lst.running:
+                hub.emit("level", {"level": lst.level})
+            time.sleep(0.25)
+
+    threading.Thread(target=level_loop, daemon=True).start()
+    if engine is not None and (args.listen or args.wav):
+        listener_ctl("start")
+
+    app = create_app(hub, lambda s: save_config(s, cfg_path), listener_ctl if engine else None)
+    host, port = args.host or cfg["host"], args.port or cfg["port"]
+    url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}"
+    print(f"\nOperator:  {url}/\nProjector: {url}/display   (drag to the projector, press F for full screen)\n")
+    if not args.no_browser:
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+def cmd_import(args) -> None:
+    from .bible import import_bible
+    BIBLES.mkdir(parents=True, exist_ok=True)
+    out = Path(args.out) if args.out else BIBLES / (args.name.lower().replace(" ", "-") + ".db")
+    b = import_bible(args.source, out, args.name, args.format, args.license or "")
+    print(f"Imported {b.count()} verses into {out}")
+    if b.count() < 31000:
+        print("Note: fewer than 31,000 verses; check the file is a complete Bible.")
+    cfg = load_config(CONFIG)
+    if args.secondary:
+        cfg["secondary_bible"] = str(out)
+    elif args.primary or not cfg.get("bible"):
+        cfg["bible"] = str(out)
+    save_config(cfg)
+    print("Saved in data/config.json")
+
+
+def cmd_detect(args) -> None:
+    from .refparser import find_references
+    refs, ctx = find_references(" ".join(args.text))
+    for r in refs:
+        print(f"{r.label():30s} confidence={r.confidence:.2f} ({r.source})")
+    if not refs:
+        print("No reference found.")
+
+
+def cmd_transcribe(args) -> None:
+    import wave
+
+    import numpy as np
+
+    from .asr import SAMPLE_RATE, make_engine
+    cfg = _pick_engine(load_config(CONFIG)["asr"])
+    if cfg["engine"] == "none":
+        sys.exit("No speech model configured/found.")
+    eng = make_engine(cfg)
+    with wave.open(args.wav) as w:
+        sr, ch, raw = w.getframerate(), w.getnchannels(), w.readframes(w.getnframes())
+    a = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768
+    if ch > 1:
+        a = a.reshape(-1, ch).mean(axis=1)
+    if sr != SAMPLE_RATE:
+        idx = np.linspace(0, len(a) - 1, int(len(a) * SAMPLE_RATE / sr))
+        a = np.interp(idx, np.arange(len(a)), a).astype(np.float32)
+    t = time.time()
+    text = eng.transcribe(a)
+    print(text)
+    print(f"\n[{len(a) / SAMPLE_RATE:.1f}s of audio in {time.time() - t:.1f}s]")
+
+
+def cmd_devices(_args) -> None:
+    from .asr import list_input_devices
+    print("\n".join(list_input_devices()))
+
+
+def main(argv=None) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
+    p = argparse.ArgumentParser(prog="umurongo", description="Offline Kinyarwanda sermon verse finder")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("run", help="start the app")
+    r.add_argument("--config")
+    r.add_argument("--host")
+    r.add_argument("--port", type=int)
+    r.add_argument("--listen", action="store_true", help="start listening to the microphone right away")
+    r.add_argument("--wav", help="use a WAV recording instead of the microphone (rehearsal/testing)")
+    r.add_argument("--no-browser", action="store_true")
+    r.set_defaults(fn=cmd_run)
+
+    i = sub.add_parser("import", help="import a Bible file into the local database")
+    i.add_argument("source", help="USFM folder/file, OSIS or Zefania XML, OpenLP/MyBible SQLite, CSV or JSON")
+    i.add_argument("--name", required=True)
+    i.add_argument("--format", choices=["usfm", "osis", "zefania", "openlp", "mybible", "csv", "json"])
+    i.add_argument("--out")
+    i.add_argument("--license", help="copyright/permission note stored with the Bible")
+    g = i.add_mutually_exclusive_group()
+    g.add_argument("--primary", action="store_true", help="make this the main Bible")
+    g.add_argument("--secondary", action="store_true", help="show this as the second translation")
+    i.set_defaults(fn=cmd_import)
+
+    d = sub.add_parser("detect", help="test reference detection on some text")
+    d.add_argument("text", nargs="+")
+    d.set_defaults(fn=cmd_detect)
+
+    t = sub.add_parser("transcribe", help="test the speech model on a WAV file")
+    t.add_argument("wav")
+    t.set_defaults(fn=cmd_transcribe)
+
+    dv = sub.add_parser("devices", help="list microphones")
+    dv.set_defaults(fn=cmd_devices)
+
+    args = p.parse_args(argv)
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

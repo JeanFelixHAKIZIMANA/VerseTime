@@ -1,0 +1,131 @@
+import json
+
+import pytest
+
+from umurongo.bible import Bible, import_bible
+from umurongo.core import Hub
+from umurongo.quotes import QuoteIndex
+from umurongo.refparser import find_references
+from umurongo.textutil import parse_number, tokenize
+
+
+def labels(text):
+    return [r.label() for r in find_references(text)[0]]
+
+
+@pytest.mark.parametrize("words,value", [
+    ("gatandatu", 6), ("cumi na gatandatu", 16), ("makumyabiri n eshatu", 23),
+    ("mirongo itatu na kabiri", 32), ("ijana na mirongo itanu", 150),
+    ("ijana na cumi n icyenda", 119), ("icumi", 10), ("mbere", 1), ("176", 176),
+])
+def test_numbers(words, value):
+    assert parse_number(tokenize(words), 0)[0] == value
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Reka dusome Yohana 3:16", ["Yohana 3:16"]),
+    ("Yohana igice cya gatatu umurongo wa cumi na gatandatu", ["Yohana 3:16"]),
+    ("1 Abakorinto 13:4-7", ["1 Abakorinto 13:4-7"]),
+    ("Abakorinto ya mbere igice cya cumi na gatatu umurongo wa kane", ["1 Abakorinto 13:4"]),
+    ("Icya kabiri cy'Abami igice cya 5", ["2 Abami 5"]),
+    ("Zaburi ya makumyabiri n'eshatu", ["Zaburi 23"]),
+    ("Abaroma igice cya munani, ku murongo wa makumyabiri n'umunani kugeza ku wa mirongo itatu",
+     ["Abaroma 8:28-30"]),
+    ("Yohana wa mbere igice cya mbere umurongo wa cyenda", ["1 Yohana 1:9"]),
+    ("Ibyakozwe n'Intumwa 2:38", ["Ibyakozwe n'Intumwa 2:38"]),
+    ("Petero iya kabiri 3:9", ["2 Petero 3:9"]),
+    ("Yohani 14 6 nuko umurongo wa karindwi", ["Yohana 14:6", "Yohana 14:7"]),
+    ("mu gitabo cya Yesaya, igice cya mirongo itanu na gatatu umurongo wa gatanu", ["Yesaya 53:5"]),
+    ("Abefezo igice cya kabiri umurongo wa munani na cyenda", ["Abefeso 2:8-9"]),
+    ("Intangiriro 1:1", ["Itangiriro 1:1"]),
+])
+def test_references(text, expected):
+    assert labels(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "kuva ku wa mbere twagiye mu isoko",
+    "Yohana yaje gusura umuryango we ejo",
+    "tugiye kubara amafaranga twakusanyije",
+    "indirimbo nziza cyane",
+])
+def test_no_false_positives(text):
+    assert labels(text) == []
+
+
+VERSES = [
+    ("JHN", 3, 15, "kugira ngo umwizera wese abone ubugingo buhoraho"),
+    ("JHN", 3, 16, "Kuko Imana yakunze abari mu isi cyane bigatuma itanga Umwana wayo w ikinege"),
+    ("JHN", 3, 17, "Kuko Imana itatumye Umwana wayo mu isi gucira abari mu isi ho iteka"),
+    ("PSA", 23, 1, "Uwiteka ni we mwungeri wanjye sinzagira icyo nkena"),
+    ("PSA", 23, 2, "Andyamisha mu cyanya cy ubwatsi bubisi"),
+    ("ROM", 8, 28, "Kandi tuzi yuko byose bifatanyiriza hamwe kugira ngo bigirire neza abakunda Imana"),
+]
+
+
+@pytest.fixture()
+def bible(tmp_path):
+    src = tmp_path / "b.csv"
+    src.write_text("book,chapter,verse,text\n" + "\n".join(f"{b},{c},{v},{t}" for b, c, v, t in VERSES))
+    return import_bible(src, tmp_path / "b.db", "Test")
+
+
+def test_import_and_neighbour(bible):
+    assert bible.count() == len(VERSES)
+    assert bible.get("John", 3, 16).text.startswith("Kuko Imana")
+    assert bible.neighbour("John", 3, 16, 1).verse == 17
+
+
+def test_quote_match(bible, tmp_path):
+    qi = QuoteIndex(bible, cache_dir=tmp_path)
+    m = qi.best_quote("bavandimwe nimwumve uwiteka ni we mwungeri wanjye sinzagira icyo nkena")
+    assert m and (m.verse.osis, m.verse.chapter, m.verse.verse) == ("Ps", 23, 1)
+    assert qi.best_quote("uyu munsi turaganira ku bijyanye n isoko ry i Kigali n ibiciro") is None
+
+
+def test_hub_flow(bible, tmp_path):
+    events = []
+    hub = Hub(bible, None, {"auto_show": "explicit", "auto_follow": True}, QuoteIndex(bible, tmp_path))
+    hub.listeners.append(lambda k, d: events.append((k, d)))
+    hub.add_text("reka dusome mu gitabo cya Yohana,")
+    hub.add_text("igice cya gatatu umurongo wa cumi na gatandatu")
+    assert hub.current and hub.current.label == "Yohana 3:16"
+    # preacher reads the next verse aloud: display follows
+    hub.add_text("Kuko Imana itatumye Umwana wayo mu isi gucira abari mu isi ho iteka")
+    assert hub.current.label == "Yohana 3:17"
+    assert hub.step(-1) and hub.current.label == "Yohana 3:16"
+    hub.clear()
+    assert hub.display_state()["blank"]
+
+
+def test_reference_split_across_segments(bible, tmp_path):
+    hub = Hub(bible, None, {"auto_show": "explicit"}, None)
+    hub.add_text("dusome Abaroma igice cya munani")
+    hub.add_text("umurongo wa makumyabiri n umunani")
+    assert hub.current.label == "Abaroma 8:28"
+
+
+def test_osis_and_zefania(tmp_path):
+    osis = tmp_path / "o.xml"
+    osis.write_text('<osis xmlns="http://www.bibletechnologies.net/2003/OSIS/namespace"><osisText><div type="book" osisID="John">'
+                    '<chapter osisID="John.3"><verse sID="John.3.16" osisID="John.3.16"/>Kuko Imana <note>x</note>yakunze<verse eID="John.3.16"/>'
+                    '<verse osisID="John.3.17">Kuko Imana itatumye</verse></chapter></div></osisText></osis>')
+    b = import_bible(osis, tmp_path / "o.db", "O", "osis")
+    assert b.get("John", 3, 16).text == "Kuko Imana yakunze"
+    assert b.get("John", 3, 17).text == "Kuko Imana itatumye"
+    z = tmp_path / "z.xml"
+    z.write_text('<XMLBIBLE><BIBLEBOOK bnumber="43"><CHAPTER cnumber="3"><VERS vnumber="16">Kuko Imana</VERS></CHAPTER></BIBLEBOOK></XMLBIBLE>')
+    assert import_bible(z, tmp_path / "z.db", "Z").get("John", 3, 16).text == "Kuko Imana"
+
+
+def test_usfm(tmp_path):
+    u = tmp_path / "44JHN.usfm"
+    u.write_text("\\id JHN\n\\c 3\n\\p\n\\v 16 Kuko \\w Imana|strong=\"G2316\"\\w* yakunze\\f + \\ft note\\f* abari mu isi.\n\\v 17 Kuko Imana\n")
+    b = import_bible(u, tmp_path / "u.db", "U")
+    assert b.get("John", 3, 16).text == "Kuko Imana yakunze abari mu isi."
+
+
+def test_json(tmp_path):
+    j = tmp_path / "b.json"
+    j.write_text(json.dumps([{"book": "Yohana", "chapter": 3, "verse": 16, "text": "Kuko"}]))
+    assert import_bible(j, tmp_path / "j.db", "J").get("John", 3, 16).text == "Kuko"
