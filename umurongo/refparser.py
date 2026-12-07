@@ -18,7 +18,8 @@ from .books import BOOKS, BY_OSIS, NUMBERED_BASES
 from .textutil import UNITS, parse_number, tokenize
 
 CHAPTER_WORDS = {"igice", "umutwe", "ibice", "igise", "gice", "nshya", "njyo", "igiye"}
-VERSE_WORDS = {"umurongo", "imirongo", "murongo", "umulongo", "imilongo", "umunwa", "munwa", "imirwa"}
+VERSE_WORDS = {"umurongo", "imirongo", "murongo", "umulongo", "imilongo", "umunwa", "munwa", "imirwa",
+               "umungo", "mungo", "umurogo", "umuringo", "umurongwa"}
 LINKERS = {"cya", "ca", "cy", "wa", "ya", "ba", "iya", "y", "w", "rya", "bya", "ibya", "by"}
 FILLERS = {"ku", "mu", "na", "n", "kuri", "uhereye", "guhera", "kandi", "noneho"}
 RANGE_WORDS = {"-", "kugeza", "kugera", "kuzageza", "gushyika", "kugeze", "ugeza", "ugeze", "geza", "kugezaho"}
@@ -114,7 +115,10 @@ def _parse_verse_phrase(tokens: list[str], j: int) -> tuple[int, int] | None:
         skipped += 1
     if k < len(tokens) and tokens[k] in VERSE_WORDS:
         k += 1
-        if k < len(tokens) and tokens[k] in LINKERS:
+        # "imirongo kuva ku wa 10 ...", "umurongo uhereye ku wa 10 ..."
+        while k < len(tokens) and tokens[k] in {"kuva", "uhereye", "guhera", "ku", "kuri"}:
+            k += 1
+        if k < len(tokens) and tokens[k] in LINKERS | {"uwa", "kuwa"}:
             k += 1
         r = _num(tokens, k)
         if r:

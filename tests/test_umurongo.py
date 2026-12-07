@@ -260,3 +260,14 @@ def test_no_context_ref_after_unknown_chapter_number():
     refs, _ = find_references("ibyakozwe n intumwa birikiya cumi na gatandatu umurongo wa mirongo itatu",
                               Context("John", 3, 18))
     assert all(r.osis != "John" for r in refs)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Yohana igice cya gatatu umurongo wa cumi kugeza kuwa cumi na kabiri", (10, 12)),
+    ("Yohana igice cya gatatu umungo wa cumi kugera kuwa cumi na kabiri", (10, 12)),
+    ("Yohana igice cya gatatu umurongo wa cumi n'uwa cumi na rimwe", (10, 11)),
+    ("Yohana igice cya gatatu imirongo kuva ku wa cumi kugeza ku wa cumi na kabiri", (10, 12)),
+])
+def test_verse_ranges_spoken(text, expected):
+    refs, _ = find_references(text)
+    assert refs and (refs[0].verse, refs[0].verse_end) == expected
