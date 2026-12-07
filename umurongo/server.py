@@ -4,9 +4,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
+import re
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -15,10 +17,22 @@ from .core import Hub, parse_typed_reference
 
 log = logging.getLogger("umurongo.server")
 WEB = Path(__file__).parent / "web"
+BUILTIN_BG = WEB / "backgrounds"
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".bmp", ".avif"}
+MAX_UPLOAD = 25 * 1024 * 1024
 
 
-def create_app(hub: Hub, save_settings=None, listener_ctl=None) -> FastAPI:
+def _safe_name(name: str) -> str:
+    name = Path(name or "").name
+    stem, ext = Path(name).stem, Path(name).suffix.lower()
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-.")[:60] or "image"
+    return stem + ext
+
+
+def create_app(hub: Hub, save_settings=None, listener_ctl=None, bg_dir: Path | None = None) -> FastAPI:
     app = FastAPI(title="Umurongo")
+    if bg_dir:
+        Path(bg_dir).mkdir(parents=True, exist_ok=True)
     clients: set[WebSocket] = set()
     loop_holder: dict = {}
 
@@ -50,6 +64,62 @@ def create_app(hub: Hub, save_settings=None, listener_ctl=None) -> FastAPI:
         return FileResponse(WEB / "display.html")
 
     app.mount("/static", StaticFiles(directory=WEB), name="static")
+
+    def _backgrounds() -> list[dict]:
+        out = []
+        if bg_dir and Path(bg_dir).is_dir():
+            for f in sorted(Path(bg_dir).iterdir()):
+                if f.suffix.lower() in IMAGE_EXT and f.is_file():
+                    out.append({"name": f.name, "url": f"/backgrounds/{f.name}", "builtin": False})
+        for f in sorted(BUILTIN_BG.glob("*")):
+            if f.suffix.lower() in IMAGE_EXT:
+                out.append({"name": f.stem.replace("-", " ").title(), "url": f"/static/backgrounds/{f.name}",
+                            "builtin": True})
+        return out
+
+    @app.get("/api/backgrounds")
+    def list_backgrounds():
+        return _backgrounds()
+
+    @app.get("/api/backgrounds/random")
+    def random_background(exclude: str = ""):
+        items = [b for b in _backgrounds() if b["url"] != exclude] or _backgrounds()
+        return random.choice(items) if items else {}
+
+    @app.post("/api/backgrounds")
+    async def upload_background(request: Request, name: str):
+        if not bg_dir:
+            return JSONResponse({"ok": False, "error": "No background folder"}, status_code=400)
+        fname = _safe_name(name)
+        if Path(fname).suffix not in IMAGE_EXT:
+            return JSONResponse({"ok": False, "error": "Use a JPG, PNG, WEBP or GIF image"}, status_code=400)
+        data = await request.body()
+        if not data or len(data) > MAX_UPLOAD:
+            return JSONResponse({"ok": False, "error": "Image is empty or larger than 25 MB"}, status_code=400)
+        dest = Path(bg_dir) / fname
+        i = 2
+        while dest.exists():
+            dest = Path(bg_dir) / f"{Path(fname).stem}-{i}{Path(fname).suffix}"
+            i += 1
+        dest.write_bytes(data)
+        return {"ok": True, "name": dest.name, "url": f"/backgrounds/{dest.name}"}
+
+    @app.delete("/api/backgrounds/{name}")
+    def delete_background(name: str):
+        if not bg_dir:
+            return {"ok": False}
+        f = Path(bg_dir) / Path(name).name
+        if f.is_file() and f.suffix.lower() in IMAGE_EXT:
+            f.unlink()
+            return {"ok": True}
+        return JSONResponse({"ok": False, "error": "Not found"}, status_code=404)
+
+    @app.get("/backgrounds/{name}")
+    def get_background(name: str):
+        f = Path(bg_dir or ".") / Path(name).name
+        if bg_dir and f.is_file() and f.suffix.lower() in IMAGE_EXT:
+            return FileResponse(f)
+        return JSONResponse({"error": "Not found"}, status_code=404)
 
     @app.get("/api/state")
     def state():

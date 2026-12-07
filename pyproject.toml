@@ -17,4 +17,4 @@ umurongo = "umurongo.__main__:main"
 [tool.setuptools]
 packages = ["umurongo"]
 [tool.setuptools.package-data]
-umurongo = ["web/*"]
+umurongo = ["web/*", "web/backgrounds/*"]

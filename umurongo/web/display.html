@@ -8,7 +8,12 @@
   :root { --bg: #000; --fg: #fff; --accent: #f5c542; --scale: 1; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
     font-family: "Segoe UI", "Noto Sans", Roboto, Helvetica, Arial, sans-serif; overflow: hidden; cursor: none; }
-  #stage { position: absolute; inset: 4vh 5vw; display: flex; flex-direction: column; justify-content: center;
+  .bg { position: fixed; inset: 0; background-size: cover; background-position: center; opacity: 0;
+    transition: opacity 1.2s ease; }
+  .bg.on { opacity: 1; }
+  #dim { position: fixed; inset: 0; background: #000; opacity: 0; transition: opacity .6s ease; }
+  body.has-bg #stage { text-shadow: 0 2px 6px rgba(0,0,0,.85), 0 0 24px rgba(0,0,0,.6); }
+  #stage { position: absolute; z-index: 2; inset: 4vh 5vw; display: flex; flex-direction: column; justify-content: center;
     transition: opacity .35s ease; }
   #stage.hidden { opacity: 0; }
   #text { font-size: calc(5.2vh * var(--scale)); line-height: 1.32; font-weight: 500; text-wrap: pretty; }
@@ -17,11 +22,13 @@
   #secondary:empty { display: none; }
   #ref { margin-top: 3.5vh; font-size: calc(4vh * var(--scale)); color: var(--accent); font-weight: 700; letter-spacing: .02em; }
   #ref small { color: var(--fg); opacity: .55; font-weight: 400; font-size: .6em; margin-left: .8em; }
+  #hint, #conn { z-index: 3; }
   #hint { position: fixed; bottom: 1vh; right: 1vw; font-size: 12px; opacity: .35; cursor: default; }
   #conn { position: fixed; top: 8px; right: 10px; width: 10px; height: 10px; border-radius: 50%; background: #c33; display: none; }
 </style>
 </head>
 <body>
+<div class="bg" id="bgA"></div><div class="bg" id="bgB"></div><div id="dim"></div>
 <div id="stage" class="hidden">
   <div id="text"></div>
   <div id="secondary"></div>
@@ -45,8 +52,44 @@ function fit() {
   }
 }
 
+// ---- background picture ----
+let bgUrl = null, bgFront = "bgA", bgKey = null, bgTimer = null, bgTimerS = 0;
+function setBg(url) {
+  if (url === bgUrl) return;
+  bgUrl = url;
+  const back = bgFront === "bgA" ? "bgB" : "bgA";
+  if (!url) { $("bgA").classList.remove("on"); $("bgB").classList.remove("on"); document.body.classList.remove("has-bg"); return; }
+  const img = new Image();
+  img.onload = img.onerror = () => {
+    if (bgUrl !== url) return;
+    $(back).style.backgroundImage = `url("${url}")`;
+    $(back).classList.add("on"); $(bgFront).classList.remove("on"); bgFront = back;
+  };
+  img.src = url;
+  document.body.classList.add("has-bg");
+}
+async function randomBg() {
+  try {
+    const r = await fetch("/api/backgrounds/random?exclude=" + encodeURIComponent(bgUrl || ""));
+    const b = await r.json(); if (b && b.url) setBg(b.url);
+  } catch (e) {}
+}
+function applyBg(st, d) {
+  const mode = st.bg_mode || "color";
+  $("dim").style.opacity = mode === "color" ? 0 : (st.bg_dim ?? 0.45);
+  const every = mode === "random" ? (parseInt(st.bg_change_s) || 0) : 0;
+  if (every !== bgTimerS) { clearInterval(bgTimer); bgTimer = every ? setInterval(randomBg, every * 1000) : null; bgTimerS = every; }
+  if (mode === "image") { setBg(st.bg_image || null); bgKey = null; }
+  else if (mode === "random") {
+    const s = d.suggestion;
+    const key = (!d.blank && s) ? s.osis + " " + s.chapter : bgKey;
+    if (!bgUrl || key !== bgKey) { bgKey = key; randomBg(); }
+  } else { setBg(null); bgKey = null; }
+}
+
 function render(d) {
   const st = d.style || {};
+  applyBg(st, d);
   const root = document.documentElement.style;
   root.setProperty("--bg", st.background || "#000");
   root.setProperty("--fg", st.color || "#fff");

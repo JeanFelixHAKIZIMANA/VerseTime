@@ -54,7 +54,11 @@ DEFAULTS = {
     "quote_min_score": 82,
     "context_timeout_s": 300,
     "display": {"font_scale": 1.0, "align": "left", "background": "#000000", "color": "#ffffff",
-                "accent": "#f5c542", "show_secondary": True, "show_version": True},
+                "accent": "#f5c542", "show_secondary": True, "show_version": True,
+                "bg_mode": "color",      # color | image | random
+                "bg_image": None,        # URL of the chosen picture
+                "bg_dim": 0.45,          # dark layer over the picture so text stays readable
+                "bg_change_s": 0},       # random mode: also change every N seconds (0 = only on new scripture)
     "host": "127.0.0.1",
     "port": 8765,
 }
@@ -185,7 +189,8 @@ def cmd_run(args) -> None:
     if engine is not None and (args.listen or args.wav):
         listener_ctl("start")
 
-    app = create_app(hub, lambda s: save_config(s, cfg_path), listener_ctl if engine else None)
+    app = create_app(hub, lambda s: save_config(s, cfg_path), listener_ctl if engine else None,
+                     bg_dir=DATA / "backgrounds")
     host, port = args.host or cfg["host"], args.port or cfg["port"]
     url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}"
     print(f"\nOperator:  {url}/\nProjector: {url}/display   (drag to the projector, press F for full screen)\n")

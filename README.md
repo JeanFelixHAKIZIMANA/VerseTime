@@ -80,6 +80,31 @@ Supported formats: USFM folder/file, OSIS XML, Zefania XML, OpenLP SQLite,
 MyBible SQLite, CSV (`book,chapter,verse,text`, book as USFM id, OSIS id,
 number 1-66 or name) and JSON.
 
+### Importing a Bible split into one PDF per chapter
+
+If your Bible comes as many PDFs plus a `chapter_manifest.csv` (columns
+`sequence, book, chapter, source_start_page, source_end_page, file`), turn it into
+a CSV and import it:
+
+```
+python tools/import_pdf_chapters.py path\to\pdf_folder bible.csv
+python -m umurongo import bible.csv --format csv --name "Bibiliya Yera" --out data/bibles/bibiliya-yera.db --primary
+```
+
+The script prints chapters that look incomplete (pages missing from the PDFs).
+
+## Projector background
+
+In the operator page, under **Settings → Background**:
+
+- **Black screen**: the default.
+- **One picture**: click a picture to use it.
+- **Random pictures**: a new picture with each new scripture, or on a timer.
+
+Click **+ Add picture** to upload your own photos (JPG, PNG, WEBP). They are kept in
+`data/backgrounds/`; you can also copy pictures into that folder directly. Six
+built-in backgrounds are included. **Darken picture** keeps the text readable.
+
 ## Online speech-to-text (quickest to set up)
 
 If you don't want to install a speech model, Umurongo can send each sentence

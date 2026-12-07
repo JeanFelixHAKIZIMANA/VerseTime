@@ -34,7 +34,13 @@
   button:hover { filter:brightness(.97); }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   input[type=text], select { font:inherit; font-size:14px; padding:7px 10px; border:1px solid var(--line); border-radius:7px; width:100%; }
-  #preview { background:#000; color:#fff; border-radius:8px; aspect-ratio:16/9; padding:14px 18px; display:flex; flex-direction:column; justify-content:center; overflow:hidden; font-size:14px; line-height:1.35; }
+  #bgGallery { display:grid; grid-template-columns: repeat(4, 1fr); gap:6px; }
+  #bgGallery .th { position:relative; aspect-ratio:16/9; border-radius:5px; background-size:cover; background-position:center; cursor:pointer; border:2px solid transparent; }
+  #bgGallery .th.sel { border-color: var(--accent); }
+  #bgGallery .th .x { position:absolute; top:1px; right:3px; color:#fff; font-size:13px; text-shadow:0 0 3px #000; display:none; }
+  #bgGallery .th:hover .x { display:block; }
+  #bgGallery .th.add { display:flex; align-items:center; justify-content:center; border:2px dashed var(--line); color:var(--muted); font-size:12px; background:#fafafa; text-align:center; }
+  #preview { background-size:cover; background-position:center; position:relative;  background:#000; color:#fff; border-radius:8px; aspect-ratio:16/9; padding:14px 18px; display:flex; flex-direction:column; justify-content:center; overflow:hidden; font-size:14px; line-height:1.35; }
   #preview .r { color:#f5c542; font-weight:700; margin-top:8px; }
   #preview.blank { opacity:.35; }
   .controls { padding:10px 12px; display:flex; flex-direction:column; gap:10px; border-top:1px solid var(--line); }
@@ -96,6 +102,22 @@
         <label>Text size <input type="range" id="fontScale" min="0.6" max="1.6" step="0.05" style="width:140px"></label>
         <label>Align
           <select id="align" style="width:auto"><option value="left">Left</option><option value="center">Center</option></select></label>
+        <label>Background
+          <select id="bgMode" style="width:auto">
+            <option value="color">Black screen</option>
+            <option value="image">One picture (click a picture below)</option>
+            <option value="random">Random pictures</option>
+          </select></label>
+        <div id="bgBox">
+          <div id="bgGallery"></div>
+          <input type="file" id="bgFile" accept="image/*" multiple style="display:none">
+          <label style="margin-top:8px">Darken picture <input type="range" id="bgDim" min="0" max="0.85" step="0.05" style="width:120px"></label>
+          <label id="bgEveryRow">Change picture
+            <select id="bgEvery" style="width:auto">
+              <option value="0">With each new scripture</option><option value="30">Every 30 seconds</option>
+              <option value="60">Every minute</option><option value="120">Every 2 minutes</option><option value="300">Every 5 minutes</option>
+            </select></label>
+        </div>
       </div>
     </div>
     <div class="controls"><div class="row"><span class="muted">Mic level</span><div id="meter"><div></div></div></div></div>
@@ -151,9 +173,54 @@ function renderDisplay(d) {
     $("pRef").textContent = d.suggestion.label;
   }
   $("bibleName").textContent = d.bible + (d.secondary_bible ? " + " + d.secondary_bible : "");
+  const st = d.style || {}, dim = st.bg_dim ?? 0.45;
+  p.style.backgroundImage = (st.bg_mode === "image" && st.bg_image)
+    ? `linear-gradient(rgba(0,0,0,${dim}), rgba(0,0,0,${dim})), url("${st.bg_image}")` : "";
 }
 
+let BG = [];
+async function loadBackgrounds() {
+  BG = await api("/api/backgrounds");
+  drawGallery();
+}
+function drawGallery() {
+  const d = S.settings.display || {}, g = $("bgGallery"); g.innerHTML = "";
+  const add = document.createElement("div"); add.className = "th add"; add.textContent = "+ Add picture";
+  add.onclick = () => $("bgFile").click(); g.appendChild(add);
+  BG.forEach(b => {
+    const el = document.createElement("div"); el.className = "th" + (d.bg_mode === "image" && d.bg_image === b.url ? " sel" : "");
+    el.style.backgroundImage = `url("${b.url}")`; el.title = b.name;
+    el.onclick = () => saveSetting({ display: { bg_mode: "image", bg_image: b.url } });
+    if (!b.builtin) {
+      const x = document.createElement("span"); x.className = "x"; x.textContent = "✕"; x.title = "Remove picture";
+      x.onclick = async (e) => { e.stopPropagation(); if (!confirm("Remove this picture?")) return;
+        await fetch("/api/backgrounds/" + encodeURIComponent(b.name), { method: "DELETE" });
+        if (d.bg_image === b.url) await saveSetting({ display: { bg_image: null, bg_mode: d.bg_mode === "image" ? "random" : d.bg_mode } });
+        loadBackgrounds(); };
+      el.appendChild(x);
+    }
+    g.appendChild(el);
+  });
+}
+$("bgFile").onchange = async (e) => {
+  let lastUrl = null;
+  for (const f of e.target.files) {
+    const r = await fetch("/api/backgrounds?name=" + encodeURIComponent(f.name), { method: "POST", body: f });
+    const j = await r.json(); if (!j.ok) { alert(j.error || "Upload failed"); continue; } lastUrl = j.url;
+  }
+  e.target.value = "";
+  await loadBackgrounds();
+  if (lastUrl) saveSetting({ display: { bg_mode: (S.settings.display || {}).bg_mode === "random" ? "random" : "image", bg_image: lastUrl } });
+};
+
 function renderSettings(st) {
+  const dd = st.display || {};
+  $("bgMode").value = dd.bg_mode || "color";
+  $("bgDim").value = dd.bg_dim ?? 0.45;
+  $("bgEvery").value = String(dd.bg_change_s || 0);
+  $("bgBox").style.display = (dd.bg_mode || "color") === "color" ? "none" : "";
+  $("bgEveryRow").style.display = dd.bg_mode === "random" ? "" : "none";
+  if (BG.length) drawGallery();
   $("autoShow").value = st.auto_show || "explicit";
   $("autoFollow").checked = st.auto_follow !== false;
   $("maxVerses").value = String(st.max_verses || 4);
@@ -176,6 +243,7 @@ async function load() {
   S.transcript.forEach(addTranscript);
   S.suggestions.forEach(s => addSuggestion(s, false));
   renderDisplay(S.display); renderSettings(S.settings); setListen(S.listening);
+  loadBackgrounds();
   setOnline(S.online);
 }
 function setOnline(st) { $("onlinePill").textContent = st === "ready" ? "Online helper on" : (st === "off" ? "Offline" : "Online: " + st); $("onlinePill").classList.toggle("on", st === "ready"); }
@@ -214,7 +282,14 @@ $("search").addEventListener("input", e => {
   }, 250);
 });
 
-const saveSetting = (obj) => api("/api/settings", obj).then(r => setOnline(r.online));
+const saveSetting = (obj) => api("/api/settings", obj).then(r => { setOnline(r.online); if (r.settings) { S.settings = r.settings; renderSettings(r.settings); } return r; });
+$("bgMode").onchange = e => {
+  const d = S.settings.display || {}, o = { bg_mode: e.target.value };
+  if (e.target.value === "image" && !d.bg_image && BG.length) o.bg_image = BG[0].url;
+  saveSetting({ display: o });
+};
+$("bgDim").oninput = e => saveSetting({ display: { bg_dim: parseFloat(e.target.value) } });
+$("bgEvery").onchange = e => saveSetting({ display: { bg_change_s: parseInt(e.target.value) } });
 $("autoShow").onchange = e => saveSetting({ auto_show: e.target.value });
 $("autoFollow").onchange = e => saveSetting({ auto_follow: e.target.checked });
 $("maxVerses").onchange = e => saveSetting({ max_verses: parseInt(e.target.value) });

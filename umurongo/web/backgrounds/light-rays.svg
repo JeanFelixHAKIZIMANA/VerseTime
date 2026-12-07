@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+<defs><linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2c2a24"/><stop offset="1" stop-color="#0d0c0a"/></linearGradient>
+<linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1c4" stop-opacity=".35"/><stop offset="1" stop-color="#fff1c4" stop-opacity="0"/></linearGradient></defs>
+<rect width="1920" height="1080" fill="url(#b)"/>
+<g fill="url(#r)"><path d="M960 -40 L700 1080 H820Z"/><path d="M960 -40 L1000 1080 H1160Z"/><path d="M960 -40 L1350 1080 H1450Z"/><path d="M960 -40 L380 1080 H520Z"/><path d="M960 -40 L1650 1080 H1820Z"/></g>
+<circle cx="960" cy="-40" r="260" fill="#fff6d8" opacity=".25"/></svg>

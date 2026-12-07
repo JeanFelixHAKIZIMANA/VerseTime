@@ -19,7 +19,7 @@ from .textutil import UNITS, parse_number, tokenize
 
 CHAPTER_WORDS = {"igice", "umutwe", "ibice", "igise"}
 VERSE_WORDS = {"umurongo", "imirongo", "murongo", "umulongo", "imilongo"}
-LINKERS = {"cya", "ca", "cy", "wa", "ya", "ba", "iya", "y", "w", "rya"}
+LINKERS = {"cya", "ca", "cy", "wa", "ya", "ba", "iya", "y", "w", "rya", "bya", "ibya", "by"}
 FILLERS = {"ku", "mu", "na", "n", "kuri", "uhereye", "guhera", "kandi", "noneho"}
 RANGE_WORDS = {"-", "kugeza", "kugera", "kuzageza", "gushyika", "kugeze"}
 BOOK_INTRO = {"igitabo", "gitabo"}

@@ -145,3 +145,27 @@ def test_verses_accumulate(tmp_path):
     assert hub.current.label == "Abefeso 6:2-5"   # oldest scrolls off at 4
     hub.step(1)
     assert hub.current.label == "Abefeso 6:3-6"
+
+
+def test_backgrounds_api(bible, tmp_path):
+    from fastapi.testclient import TestClient
+    from umurongo.server import create_app
+    hub = Hub(bible, None, {"display": {}})
+    c = TestClient(create_app(hub, bg_dir=tmp_path / "bg"))
+    builtin = c.get("/api/backgrounds").json()
+    assert builtin and all(b["builtin"] for b in builtin)
+    r = c.post("/api/backgrounds?name=../My Photo.JPG", content=b"\xff\xd8fakejpeg").json()
+    assert r["ok"] and r["name"] == "My-Photo.jpg"
+    assert (tmp_path / "bg" / "My-Photo.jpg").exists()
+    assert c.get(r["url"]).content == b"\xff\xd8fakejpeg"
+    assert c.post("/api/backgrounds?name=evil.exe", content=b"x").status_code == 400
+    assert c.get("/api/backgrounds/random").json()["url"]
+    assert c.delete("/api/backgrounds/My-Photo.jpg").json()["ok"]
+    assert not (tmp_path / "bg" / "My-Photo.jpg").exists()
+
+
+@pytest.mark.parametrize("text,osis", [("Ibyo ku ngoma bya mbere igice cya 16 umurongo wa 34", "1Chr"),
+                                       ("Ibyo ku ngoma bya kabiri 7:14", "2Chr")])
+def test_chronicles_kinyarwanda(text, osis):
+    refs, _ = find_references(text)
+    assert refs and refs[0].osis == osis
