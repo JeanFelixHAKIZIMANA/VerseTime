@@ -45,7 +45,7 @@ class QuoteIndex:
         self._build(cache_dir)
 
     def _build(self, cache_dir):
-        key = hashlib.sha1(("|".join(self.norm_texts[:50]) + str(len(self.verses))).encode()).hexdigest()[:12]
+        key = hashlib.sha1("|".join(self.norm_texts).encode()).hexdigest()[:12]  # any text fix rebuilds
         cache = Path(cache_dir) / f"quoteidx-{key}.npz" if cache_dir else None
         if cache and cache.exists():
             z = np.load(cache, allow_pickle=True)
