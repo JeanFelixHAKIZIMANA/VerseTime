@@ -195,3 +195,11 @@ def test_quote_auto_shown_and_not_shrunk(bible, tmp_path):
 def test_asr_style_references(text, expected):
     refs, _ = find_references(text)
     assert refs and (refs[0].osis, refs[0].chapter, refs[0].verse, refs[0].verse_end) == expected
+
+
+def test_no_context_ref_after_unknown_chapter():
+    from umurongo.refparser import Context
+    refs, _ = find_references("Tito mijo cya gatatu murongo wa gatatu", Context("Acts", 2, 38))
+    assert refs == []
+    refs, _ = find_references("matayo karindwi umunwa makumyabiri n umwe", Context("Acts", 2, 38))
+    assert all(r.osis != "Acts" for r in refs)

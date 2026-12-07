@@ -207,6 +207,19 @@ def _parse_chapter_verse(tokens: list[str], j: int, allow_linker: bool):
     return chapter, None, None, j
 
 
+WEAK_VERSE_WORDS = {"umunwa", "munwa", "imirwa"}  # speech-to-text guesses: fine after a book, not alone
+
+
+def _unknown_chapter_before(tokens: list[str], i: int) -> bool:
+    """'... X cya gatatu, umurongo wa 5' where X was not understood as a book:
+    a new chapter was named, so the old context must not be used."""
+    for k in range(max(1, i - 4), i):
+        if tokens[k - 1] in {"cya", "ca", "cy", "ya"} and parse_number(tokens, k, False) \
+                and (k < 2 or tokens[k - 2] not in VERSE_WORDS | CHAPTER_WORDS):
+            return True
+    return False
+
+
 def _prefix_number(tokens: list[str], i: int) -> tuple[int, int] | None:
     """Book number said before the name: '1 Abakorinto', 'icya kabiri cya Samweli'."""
     if i >= 1 and tokens[i - 1] in ("1", "2", "3"):
@@ -275,7 +288,8 @@ def find_references(text_or_tokens, ctx: Context | None = None) -> tuple[list[Re
                 i = j2
                 continue
         # "umurongo wa 17" with book+chapter from context
-        if t in VERSE_WORDS and ctx.osis and ctx.chapter:
+        if t in VERSE_WORDS and ctx.osis and ctx.chapter and t not in WEAK_VERSE_WORDS \
+                and not _unknown_chapter_before(tokens, i):
             v = _parse_verse_phrase(tokens, i)
             if v and 1 <= v[0] <= MAX_VERSE:
                 vs, j2 = v

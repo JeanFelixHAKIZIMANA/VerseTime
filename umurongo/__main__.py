@@ -51,7 +51,7 @@ DEFAULTS = {
     "auto_follow": True,
     "max_verses": 4,             # verses kept on screen while reading on
     "online": False,
-    "quote_min_score": 82,
+    "quote_show_score": 75,      # % match needed to show a verse that is read aloud
     "context_timeout_s": 300,
     "display": {"font_scale": 1.0, "align": "left", "background": "#000000", "color": "#ffffff",
                 "accent": "#f5c542", "show_secondary": True, "show_version": True,

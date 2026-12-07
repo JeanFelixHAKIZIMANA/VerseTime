@@ -94,6 +94,7 @@
             <option value="all">Everything confident</option>
             <option value="off">Off: I choose every verse</option>
           </select></label>
+        <label>Read-aloud match needed <input type="range" id="quoteBar" min="65" max="95" step="1" style="width:110px"> <b id="quoteBarV"></b></label>
         <label><input type="checkbox" id="autoFollow"> Follow along: add the next verse below when it is read or named</label>
         <label>Verses on screen
           <select id="maxVerses" style="width:auto"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
@@ -223,6 +224,7 @@ function renderSettings(st) {
   if (BG.length) drawGallery();
   $("autoShow").value = st.auto_show || "explicit";
   $("autoFollow").checked = st.auto_follow !== false;
+  $("quoteBar").value = st.quote_show_score || 75; $("quoteBarV").textContent = ($("quoteBar").value) + "%";
   $("maxVerses").value = String(st.max_verses || 4);
   $("showSecondary").checked = (st.display || {}).show_secondary !== false;
   $("online").checked = !!st.online;
@@ -291,6 +293,8 @@ $("bgMode").onchange = e => {
 $("bgDim").oninput = e => saveSetting({ display: { bg_dim: parseFloat(e.target.value) } });
 $("bgEvery").onchange = e => saveSetting({ display: { bg_change_s: parseInt(e.target.value) } });
 $("autoShow").onchange = e => saveSetting({ auto_show: e.target.value });
+$("quoteBar").oninput = e => { $("quoteBarV").textContent = e.target.value + "%"; };
+$("quoteBar").onchange = e => saveSetting({ quote_show_score: parseInt(e.target.value) });
 $("autoFollow").onchange = e => saveSetting({ auto_follow: e.target.checked });
 $("maxVerses").onchange = e => saveSetting({ max_verses: parseInt(e.target.value) });
 $("showSecondary").onchange = e => saveSetting({ display: { show_secondary: e.target.checked } });

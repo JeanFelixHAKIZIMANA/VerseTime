@@ -222,7 +222,8 @@ class Hub:
         return True  # still reading the passage on screen: no full search needed
 
     def _check_quote(self, recent: str) -> None:
-        m = self.quotes.best_quote(recent, min_score=self.settings.get("quote_min_score", 82))
+        bar = float(self.settings.get("quote_show_score") or 75)
+        m = self.quotes.best_quote(recent, min_score=bar)
         if not m:
             return
         v: Verse = m.verse
@@ -235,9 +236,12 @@ class Hub:
             self.extend_to(s)
             return
         mode = self.settings.get("auto_show", "explicit")
+        # A match is trusted when it is clearly better than the next-best verse
+        # (margin). Wrong matches seen in real sermons score up to ~82% but with a
+        # margin under 5; right ones have margins of 10+.
         auto = mode != "off" and (self._same_chapter(s)
-                                  or (mode == "all" and m.score >= 85)
-                                  or (m.score >= 90 and m.margin >= 5))
+                                  or (m.score >= 90 and m.margin >= 5)
+                                  or (m.score >= bar and m.margin >= (6 if mode == "all" else 10)))
         self._publish(s, auto)
 
     def add_online_refs(self, refs: list[dict]) -> None:
