@@ -63,6 +63,7 @@ DEFAULTS = {
                 "bg_change_s": 0},       # random mode: also change every N seconds (0 = only on new scripture)
     "host": "127.0.0.1",
     "port": 8765,
+    "anthropic_api_key": None,   # for the online helper and the sermon summary (or ANTHROPIC_API_KEY)
 }
 
 
@@ -161,6 +162,8 @@ def cmd_run(args) -> None:
     from .online import OnlineAssistant
     from .quotes import QuoteIndex
     from .server import create_app
+    from .songs import SongBook
+    from .launcher import open_projector
 
     cfg_path = Path(args.config) if args.config else CONFIG
     cfg = load_config(cfg_path)
@@ -178,11 +181,13 @@ def cmd_run(args) -> None:
     print(f"Verse index ready in {time.time() - t:.1f}s")
 
     hub = Hub(bible, secondary, cfg, qi)
-    online = OnlineAssistant(hub.add_online_refs)
+    online = OnlineAssistant(hub.add_online_refs, api_key=cfg.get("anthropic_api_key"))
     hub.online = online
     if cfg.get("online"):
         print("Online helper:", online.enable(True))
 
+    if args.offline:
+        cfg["asr"]["mode"] = "offline"
     asr_cfg, engine = _build_engines(cfg["asr"])
     hub.settings["asr"]["mode"] = engine.mode if engine else cfg["asr"].get("mode", "auto")
     if engine:
@@ -236,8 +241,22 @@ def cmd_run(args) -> None:
     if engine is not None and (args.listen or args.wav):
         listener_ctl("start")
 
+    # the whole service transcript is kept in data/sermons/ (for the summary and for review)
+    sermons = DATA / "sermons"
+    sermons.mkdir(parents=True, exist_ok=True)
+    tfile = sermons / (time.strftime("%Y-%m-%d_%H%M") + "_transcript.txt")
+
+    def keep_transcript(entry: dict) -> None:
+        with open(tfile, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%H:%M:%S ", time.localtime(entry["t"])) + entry["text"] + "\n")
+
+    hub.on_transcript = keep_transcript
+
     app = create_app(hub, lambda s: save_config(s, cfg_path), listener_ctl if engine else None,
-                     bg_dir=DATA / "backgrounds")
+                     bg_dir=DATA / "backgrounds", songs=SongBook(DATA / "songs"), data_dir=DATA,
+                     api_key_fn=lambda: hub.settings.get("anthropic_api_key"))
+    if args.projector:
+        threading.Timer(2.0, lambda: open_projector(f"http://127.0.0.1:{args.port or cfg['port']}/display")).start()
     host, port = args.host or cfg["host"], args.port or cfg["port"]
     url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}"
     print(f"\nOperator:  {url}/\nProjector: {url}/display   (drag to the projector, press F for full screen)\n")
@@ -319,6 +338,9 @@ def main(argv=None) -> None:
     r.add_argument("--listen", action="store_true", help="start listening to the microphone right away")
     r.add_argument("--wav", help="use a WAV recording instead of the microphone (rehearsal/testing)")
     r.add_argument("--no-browser", action="store_true")
+    r.add_argument("--projector", action="store_true",
+                   help="open the projector screen full screen on the second display")
+    r.add_argument("--offline", action="store_true", help="use the offline speech model only")
     r.set_defaults(fn=cmd_run)
 
     i = sub.add_parser("import", help="import a Bible file into the local database")

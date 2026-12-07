@@ -105,13 +105,14 @@ function render(d) {
   stage.style.textAlign = st.align || "left";
   if (d.blank || !d.suggestion) { stage.classList.add("hidden"); shownKey = null; return; }
   const s = d.suggestion;
-  const showNums = s.verses.length > 1;
+  const song = s.kind === "song";
+  const showNums = s.verses.length > 1 && !song;
   const fill = () => {
-    $("text").innerHTML = s.verses.map(v => (showNums ? `<sup>${v.v}</sup>` : "") + esc(v.text)).join(" ");
-    $("secondary").innerHTML = (st.show_secondary !== false && s.secondary && s.secondary.length)
+    $("text").innerHTML = s.verses.map(v => (showNums ? `<sup>${v.v}</sup>` : "") + esc(v.text).replace(/\n/g, "<br>")).join(" ");
+    $("secondary").innerHTML = (!song && st.show_secondary !== false && s.secondary && s.secondary.length)
       ? s.secondary.map(v => (showNums ? `<sup>${v.v}</sup>` : "") + esc(v.text)).join(" ")
         + (d.secondary_bible ? `<small>${esc(d.secondary_bible)}</small>` : "") : "";
-    $("ref").innerHTML = esc(s.label) + (st.show_version !== false && d.bible ? `<small>${esc(d.bible)}</small>` : "");
+    $("ref").innerHTML = esc(s.label) + (!song && st.show_version !== false && d.bible ? `<small>${esc(d.bible)}</small>` : "");
     fit();
     stage.classList.remove("hidden");
   };

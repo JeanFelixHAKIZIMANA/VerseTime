@@ -49,6 +49,25 @@
   #meter div { height:100%; width:0; background:var(--ok); transition: width .15s; }
   kbd { font-size:11px; border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 4px; color:var(--muted); }
   .muted { color:var(--muted); font-size:13px; }
+  .tabs { display:flex; gap:2px; }
+  .tabs button { border:none; background:none; padding:2px 8px; font-size:13px; color:var(--muted); border-radius:5px; }
+  .tabs button.sel { background:#eef2ff; color:var(--accent); font-weight:600; }
+  .pane { display:none; flex:1; min-height:0; flex-direction:column; }
+  .pane.sel { display:flex; }
+  textarea { font:inherit; font-size:14px; padding:8px 10px; border:1px solid var(--line); border-radius:7px; width:100%; resize:vertical; }
+  .chip { display:inline-block; font-size:13px; padding:5px 10px; margin:0 6px 6px 0; border-radius:99px; border:1px solid #c9d6ff; background:#f5f8ff; color:var(--accent); cursor:pointer; }
+  .chip.on { background:var(--accent); color:#fff; }
+  .song { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-bottom:6px; }
+  .song .t { font-weight:600; cursor:pointer; display:flex; justify-content:space-between; gap:6px; }
+  .song .parts { margin-top:6px; display:none; }
+  .song.open .parts { display:block; }
+  .song .parts .chip { max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .link { color:var(--muted); font-size:12px; cursor:pointer; font-weight:400; }
+  .link:hover { color:var(--accent); }
+  #modal { position:fixed; inset:0; background:rgba(0,0,0,.35); display:none; align-items:center; justify-content:center; z-index:9; }
+  #modal.on { display:flex; }
+  #modal .box { background:#fff; border-radius:12px; padding:16px; width:min(640px,92vw); max-height:88vh; display:flex; flex-direction:column; gap:10px; }
+  #modal h3 { margin:0; font-size:15px; }
 </style>
 </head>
 <body>
@@ -59,14 +78,37 @@
   <span id="listenPill" class="pill">Mic off</span>
   <span id="onlinePill" class="pill">Offline</span>
   <span style="flex:1"></span>
+  <button id="summaryBtn" title="Short summary of the sermon in Kinyarwanda (needs internet)">📝 Incamake</button>
   <button onclick="window.open('/display','umurongo-display','popup')">Open projector screen</button>
 </header>
 <main>
   <section>
-    <h2>Transcript <span class="muted">live</span></h2>
-    <div id="transcript" class="scroll"></div>
-    <div class="controls">
-      <input id="typeIn" type="text" placeholder="Type or paste what is said (e.g. Yohana igice cya 3 umurongo wa 16)">
+    <h2><span class="tabs"><button data-tab="tTranscript" class="sel">Transcript</button><button data-tab="tPlan">Sermon plan <span id="planCount"></span></button><button data-tab="tSongs">Songs</button></span></h2>
+    <div class="pane sel" id="tTranscript">
+      <div id="transcript" class="scroll"></div>
+      <div class="controls">
+        <input id="typeIn" type="text" placeholder="Type or paste what is said (e.g. Yohana igice cya 3 umurongo wa 16)">
+      </div>
+    </div>
+    <div class="pane" id="tPlan">
+      <div class="scroll">
+        <div class="muted" style="margin-bottom:8px">Passages the preacher will use. They are checked first while listening; the whole Bible is still searched. Tap one to show it.</div>
+        <div id="planChips"></div>
+        <textarea id="planText" rows="8" placeholder="Yohana 3:16-18&#10;Abaroma 10:9; Zaburi 23&#10;(notes are fine too: only the verse references are used)"></textarea>
+        <div class="row" style="margin-top:8px">
+          <button class="primary" id="planSave">Save plan</button>
+          <button id="planUploadBtn">Open .txt / .docx</button>
+          <button id="planClear">Clear</button>
+          <input type="file" id="planFile" accept=".txt,.docx,.md" style="display:none">
+        </div>
+        <div id="planMsg" class="muted" style="margin-top:6px"></div>
+      </div>
+    </div>
+    <div class="pane" id="tSongs">
+      <div class="controls" style="border-top:none;border-bottom:1px solid var(--line)">
+        <div class="row" style="flex-wrap:nowrap"><input id="songQ" type="text" placeholder="Search songs (title or words)"><button id="songNew">+ New</button></div>
+      </div>
+      <div id="songList" class="scroll"></div>
     </div>
   </section>
   <section>
@@ -107,6 +149,7 @@
           <select id="maxVerses" style="width:auto"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
         <label><input type="checkbox" id="showSecondary"> Show second translation</label>
         <label><input type="checkbox" id="online"> Online helper (catches paraphrases; needs internet)</label>
+        <label>Claude API key <input type="password" id="apiKey" placeholder="for summary &amp; online helper" style="font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;width:180px"> <b id="apiKeyV" class="muted"></b></label>
         <label>Text size <input type="range" id="fontScale" min="0.6" max="1.6" step="0.05" style="width:140px"></label>
         <label>Align
           <select id="align" style="width:auto"><option value="left">Left</option><option value="center">Center</option></select></label>
@@ -131,13 +174,14 @@
     <div class="controls"><div class="row"><span class="muted">Mic level</span><div id="meter"><div></div></div></div></div>
   </section>
 </main>
+<div id="modal"><div class="box" id="modalBox"></div></div>
 <script>
 const $ = (id) => document.getElementById(id);
 let S = { settings: {} }, newest = null, listening = false;
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
-async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+async function api(path, body, method) {
+  const r = await fetch(path, method ? { method } : body === undefined ? {} : { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
   return r.json();
 }
 
@@ -151,7 +195,7 @@ function addTranscript(e) {
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
-const KIND = { explicit: "Reference", context: "Reference (context)", quote: "Quoted", online: "Online", manual: "Manual", search: "Search" };
+const KIND = { plan: "Sermon plan", song: "Song", explicit: "Reference", context: "Reference (context)", quote: "Quoted", online: "Online", manual: "Manual", search: "Search" };
 function card(s, isNew) {
   const d = document.createElement("div");
   d.className = "card" + (isNew ? " new" : ""); d.dataset.id = s.id;
@@ -177,7 +221,7 @@ function renderDisplay(d) {
   if (d.blank || !d.suggestion) { p.classList.add("blank"); }
   else {
     p.classList.remove("blank");
-    $("pText").textContent = d.suggestion.verses.map(v => v.text).join(" ");
+    $("pText").innerHTML = esc(d.suggestion.verses.map(v => v.text).join(" ")).replace(/\n/g, "<br>");
     $("pRef").textContent = d.suggestion.label;
   }
   $("bibleName").textContent = d.bible + (d.secondary_bible ? " + " + d.secondary_bible : "");
@@ -233,6 +277,7 @@ function renderSpeech(sp, st) {
 }
 
 function renderSettings(st) {
+  $("apiKeyV").textContent = st.anthropic_api_key ? "saved ✓" : "";
   const dd = st.display || {};
   renderSpeech(S.speech, st);
   $("bgMode").value = dd.bg_mode || "color";
@@ -266,6 +311,8 @@ async function load() {
   renderDisplay(S.display); renderSettings(S.settings); setListen(S.listening);
   loadBackgrounds();
   setOnline(S.online);
+  renderPlan(S.plan || await api("/api/plan"), true);
+  loadSongs();
 }
 function setOnline(st) { $("onlinePill").textContent = st === "ready" ? "Online helper on" : (st === "off" ? "Offline" : "Online: " + st); $("onlinePill").classList.toggle("on", st === "ready"); }
 
@@ -276,6 +323,7 @@ function connect() {
     if (m.type === "transcript") addTranscript(m.data);
     else if (m.type === "suggestion") addSuggestion(m.data, true);
     else if (m.type === "display") renderDisplay(m.data);
+    else if (m.type === "plan") renderPlan(m.data);
     else if (m.type === "asr_status") { $("listenPill").textContent = m.data.status; }
     else if (m.type === "asr_error") { $("listenPill").textContent = "Speech error: " + m.data.error.slice(0, 80); $("listenPill").title = m.data.error; $("listenPill").classList.remove("on"); setTimeout(() => setListen(listening), 10000); }
     else if (m.type === "level") $("meter").firstElementChild.style.width = Math.min(100, Math.sqrt(m.data.level) * 400) + "%";
@@ -319,12 +367,106 @@ $("quoteBar").onchange = e => saveSetting({ quote_show_score: parseInt(e.target.
 $("autoFollow").onchange = e => saveSetting({ auto_follow: e.target.checked });
 $("maxVerses").onchange = e => saveSetting({ max_verses: parseInt(e.target.value) });
 $("showSecondary").onchange = e => saveSetting({ display: { show_secondary: e.target.checked } });
+$("apiKey").onchange = e => { const v = e.target.value.trim(); e.target.value = ""; saveSetting({ anthropic_api_key: v || null }); };
 $("online").onchange = e => saveSetting({ online: e.target.checked });
 $("fontScale").oninput = e => saveSetting({ display: { font_scale: parseFloat(e.target.value) } });
 $("align").onchange = e => saveSetting({ display: { align: e.target.value } });
 
+
+// --- tabs ---------------------------------------------------------------
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("sel", x === b));
+  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("sel", p.id === b.dataset.tab));
+});
+
+// --- sermon plan ----------------------------------------------------------
+function renderPlan(p, fillText) {
+  if (!p) return;
+  const box = $("planChips"); box.innerHTML = "";
+  (p.items || []).forEach(it => {
+    const c = document.createElement("span"); c.className = "chip"; c.textContent = it.note === "chapter" ? it.label.replace(/:\d+(-\d+)?$/, "") : it.label;
+    c.title = it.verses.map(v => v.text).join(" ").slice(0, 300);
+    c.onclick = () => api("/api/show", { osis: it.osis, chapter: it.chapter, verse: it.verse, verse_end: it.verse_end });
+    box.appendChild(c);
+  });
+  $("planCount").textContent = p.items && p.items.length ? `(${p.items.length})` : "";
+  if (fillText || document.activeElement !== $("planText")) $("planText").value = p.text || "";
+}
+async function savePlan(text) {
+  const r = await api("/api/plan", { text });
+  renderPlan(r, true);
+  $("planMsg").textContent = r.items.length ? `${r.items.length} passage(s) found.` : (text.trim() ? "No verse references found. Write them like: Yohana 3:16" : "");
+}
+$("planSave").onclick = () => savePlan($("planText").value);
+$("planClear").onclick = () => savePlan("");
+$("planUploadBtn").onclick = () => $("planFile").click();
+$("planFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const r = await (await fetch("/api/plan/upload?name=" + encodeURIComponent(f.name), { method: "POST", body: f })).json();
+  if (r.error) { $("planMsg").textContent = r.error; return; }
+  renderPlan(r, true); $("planMsg").textContent = `${r.items.length} passage(s) found in ${f.name}.`;
+  e.target.value = "";
+};
+
+// --- songs ------------------------------------------------------------------
+let SONGS = [], openSong = null;
+async function loadSongs() {
+  SONGS = await api("/api/songs?q=" + encodeURIComponent($("songQ").value.trim()));
+  const box = $("songList"); box.innerHTML = "";
+  if (!SONGS.length) box.innerHTML = '<div class="muted">No songs yet. Press “+ New” and paste the words: one empty line between verses.</div>';
+  SONGS.forEach(sg => {
+    const d = document.createElement("div"); d.className = "song" + (openSong === sg.name ? " open" : "");
+    d.innerHTML = `<div class="t"><span>${esc(sg.title)}</span><span><span class="link" data-a="edit">edit</span> · <span class="link" data-a="del">delete</span></span></div><div class="parts"></div>`;
+    const parts = d.querySelector(".parts");
+    sg.parts.forEach((p, i) => {
+      const c = document.createElement("span"); c.className = "chip"; c.textContent = `${i + 1}. ${p.split("\n")[0]}`; c.title = p;
+      c.onclick = () => api("/api/song/show", { name: sg.name, part: i });
+      parts.appendChild(c);
+    });
+    d.querySelector(".t").onclick = (e) => {
+      const a = e.target.dataset.a;
+      if (a === "del") { if (confirm(`Delete “${sg.title}”?`)) api(`/api/songs/${encodeURIComponent(sg.name)}`, undefined, "DELETE").then(loadSongs); return; }
+      if (a === "edit") { songEditor(sg); return; }
+      openSong = openSong === sg.name ? null : sg.name; d.classList.toggle("open");
+      if (openSong) api("/api/song/show", { name: sg.name, part: 0 });
+    };
+    box.appendChild(d);
+  });
+}
+let st2 = null;
+$("songQ").oninput = () => { clearTimeout(st2); st2 = setTimeout(loadSongs, 200); };
+$("songNew").onclick = () => songEditor(null);
+
+function modal(html) { $("modalBox").innerHTML = html; $("modal").classList.add("on"); }
+function closeModal() { $("modal").classList.remove("on"); }
+$("modal").onclick = e => { if (e.target.id === "modal") closeModal(); };
+
+function songEditor(sg) {
+  modal(`<h3>${sg ? "Edit song" : "New song"}</h3>
+    <input id="sgTitle" type="text" placeholder="Title" value="${esc(sg ? sg.title : "")}">
+    <textarea id="sgWords" rows="14" placeholder="Paste the words. Leave one empty line between verses / chorus."></textarea>
+    <div class="row"><button class="primary" id="sgSave">Save</button><button onclick="closeModal()">Cancel</button><span id="sgMsg" class="muted"></span></div>`);
+  if (sg) $("sgWords").value = sg.parts.join("\n\n");
+  $("sgSave").onclick = async () => {
+    const r = await api("/api/songs", { title: $("sgTitle").value, lyrics: $("sgWords").value, name: sg ? sg.name : null });
+    if (r.error) { $("sgMsg").textContent = r.error; return; }
+    openSong = r.name; closeModal(); loadSongs();
+  };
+}
+
+// --- sermon summary ---------------------------------------------------------
+$("summaryBtn").onclick = async () => {
+  modal(`<h3>Incamake y'inyigisho</h3><div class="muted">Writing the summary…</div>`);
+  const r = await api("/api/summary", {});
+  modal(`<h3>Incamake y'inyigisho</h3>
+    ${r.error ? `<div class="muted" style="color:var(--warn)">${esc(r.error)}</div>` : ""}
+    <textarea id="sumText" rows="16">${esc(r.text)}</textarea>
+    <div class="row"><button class="primary" id="sumCopy">Copy (WhatsApp)</button><button onclick="closeModal()">Close</button><span class="muted">Also saved in data/sermons/</span></div>`);
+  $("sumCopy").onclick = () => { $("sumText").select(); navigator.clipboard ? navigator.clipboard.writeText($("sumText").value) : document.execCommand("copy"); $("sumCopy").textContent = "Copied ✓"; };
+};
 document.addEventListener("keydown", e => {
-  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") { if (e.key === "Escape") e.target.blur(); return; }
+  if (e.key === "Escape" && $("modal").classList.contains("on")) { closeModal(); return; }
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) { if (e.key === "Escape") e.target.blur(); return; }
   if (e.key === "ArrowRight") api("/api/step", { dir: 1 });
   else if (e.key === "ArrowLeft") api("/api/step", { dir: -1 });
   else if (e.key === "b" || e.key === "B") api("/api/clear", {});

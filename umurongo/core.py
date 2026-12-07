@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 import logging
 import threading
 import time
@@ -45,7 +46,11 @@ class Hub:
         self.settings = settings
         self.quotes = quote_index
         self.lock = threading.RLock()
-        self.transcript: deque[dict] = deque(maxlen=400)
+        self.transcript: deque[dict] = deque(maxlen=5000)
+        self.plan: list[Suggestion] = []          # passages the pastor listed for this sermon
+        self.plan_text = ""
+        self.history: list[dict] = []             # verses shown during this service
+        self.on_transcript: Callable[[dict], None] | None = None
         self.suggestions: deque[Suggestion] = deque(maxlen=60)
         self.current: Suggestion | None = None
         self.blank = False
@@ -105,7 +110,9 @@ class Hub:
         else:
             self.suggestions.append(s)
         self.emit("suggestion", asdict(s))
-        if auto:
+        # While a song is on screen, singing must not pull up verses: only a
+        # clearly spoken reference replaces it.
+        if auto and (s.kind == "explicit" or not self._showing_song()):
             self.show(s)
 
     def _auto_for(self, kind: str, conf: float) -> bool:
@@ -125,6 +132,8 @@ class Hub:
             entry = {"t": time.time(), "text": text, "source": source}
             self.transcript.append(entry)
             self.emit("transcript", entry)
+            if self.on_transcript:
+                self.on_transcript(entry)
 
             # context goes stale after a few minutes of no references
             if time.time() - self.ctx_time > self.settings.get("context_timeout_s", 300):
@@ -167,10 +176,14 @@ class Hub:
                 self._emitted_starts = {k - drop: v for k, v in self._emitted_starts.items() if k >= drop}
 
             recent = self.recent_text(40)
-            if self.quotes and not found_explicit and not self._follow_reading(text):
+            if self.quotes and not found_explicit and not self._follow_reading(text) \
+                    and not self._check_plan(text):
                 self._check_quote(recent)
             if self.online:
                 hint = self.current.label if self.current else ""
+                if self.plan:
+                    hint += ("\n" if hint else "") + "Passages in the pastor's sermon plan (prefer these): " + \
+                        ", ".join(p.label for p in self.plan)
                 self.online.submit(self.recent_text(80), hint)
 
     def _ctx_at_window(self) -> Context:
@@ -197,13 +210,64 @@ class Hub:
         return bool(c and (c.osis, c.chapter, c.verse, c.verse_end) == (s.osis, s.chapter, s.verse, s.verse_end))
 
     FOLLOW_MIN_SCORE = 78
+    PLAN_MIN_SCORE = 80
+
+    # --- sermon plan -------------------------------------------------------
+    def set_plan(self, text: str) -> list[Suggestion]:
+        """Find the passages in the pastor's notes (e.g. 'Yohana 3:16-18; Abaroma 10:9')."""
+        items: list[Suggestion] = []
+        seen = set()
+        for line in re.split(r"[\n;]+", text or ""):
+            refs, _ = find_references(line)
+            for r in refs:
+                s = self.build("plan", r.osis, r.chapter, r.verse, r.verse_end, 1.0,
+                               note="chapter" if r.verse is None else "")
+                if s and (s.osis, s.chapter, s.verse, s.verse_end) not in seen:
+                    seen.add((s.osis, s.chapter, s.verse, s.verse_end))
+                    items.append(s)
+        with self.lock:
+            self.plan, self.plan_text = items, text or ""
+        return items
+
+    def _plan_verses(self) -> list[Verse]:
+        out: list[Verse] = []
+        for p in self.plan:
+            end = p.verse_end if p.verse_end >= p.verse else p.verse
+            if p.note == "chapter":
+                end = 200  # a whole chapter was listed
+            out += self.bible.get_range(p.osis, p.chapter, p.verse, min(end, p.verse + 60))
+        return out
+
+    def _check_plan(self, newest: str) -> bool:
+        """Before searching the whole Bible, compare what was said with the
+        passages in the sermon plan only. Returns True when a plan verse matched."""
+        if not self.plan or not self.quotes or self._showing_song():
+            return False
+        text = newest if len(newest.split()) >= 4 else self.recent_text(10)
+        scored = self.quotes.score_verses(text, self._plan_verses())
+        if not scored or scored[0][0] < self.PLAN_MIN_SCORE:
+            return False
+        v = scored[0][1]
+        s = self.build("plan", v.osis, v.chapter, v.verse, None, scored[0][0] / 100.0,
+                       note=f"sermon plan {scored[0][0]:.0f}%")
+        if not s or self._on_screen(s):
+            return True
+        if self._continues(s):
+            self._publish(s, False)
+            self.extend_to(s)
+        else:
+            self._publish(s, self.settings.get("auto_show", "explicit") != "off")
+        return True
+
+    def _showing_song(self) -> bool:
+        return bool(self.current and not self.blank and self.current.kind == "song")
 
     def _follow_reading(self, newest: str) -> bool:
         """While a passage is on screen, first compare what was just said with the
         verses on screen and the next two verses. If it matches, we know where the
         reader is without searching the whole Bible. Returns True when handled."""
         c = self.current
-        if not (c and not self.blank and self.settings.get("auto_follow", True)):
+        if not (c and not self.blank and self.settings.get("auto_follow", True)) or c.kind == "song":
             return False
         ws = newest.split()
         text = newest if len(ws) >= 4 else self.recent_text(8)
@@ -285,11 +349,46 @@ class Hub:
             if len(s.verses) > n:
                 s = self.build(s.kind, s.osis, s.chapter, s.verse, s.verse + n - 1,
                                s.confidence, s.note) or s
+            self._remember(s)
             self.current = s
             self.blank = False
-            self.ctx = Context(s.osis, s.chapter, s.verse_end)
-            self.ctx_time = time.time()
+            if s.kind != "song":
+                self.ctx = Context(s.osis, s.chapter, s.verse_end)
+                self.ctx_time = time.time()
             self.emit("display", self.display_state())
+
+    def _remember(self, s: Suggestion) -> None:
+        """Keep a list of the passages shown, for the sermon summary."""
+        if s.kind == "song":
+            return
+        h = self.history[-1] if self.history else None
+        if h and h["osis"] == s.osis and h["chapter"] == s.chapter and s.verse <= h["verse_end"] + 2:
+            h["verse_end"] = max(h["verse_end"], s.verse_end)   # same passage growing
+            h["verse"] = min(h["verse"], s.verse)
+        else:
+            self.history.append({"t": time.time(), "osis": s.osis, "chapter": s.chapter,
+                                 "verse": s.verse, "verse_end": s.verse_end})
+
+    def history_labels(self) -> list[str]:
+        out = []
+        for h in self.history:
+            b = BY_OSIS[h["osis"]].kin
+            lab = f"{b} {h['chapter']}:{h['verse']}" + (f"-{h['verse_end']}" if h["verse_end"] > h["verse"] else "")
+            out.append(lab)
+        return out
+
+    # --- songs ---------------------------------------------------------------
+    def show_song(self, song: dict, part: int) -> bool:
+        parts = song["parts"]
+        if not parts:
+            return False
+        part = max(0, min(part, len(parts) - 1))
+        s = Suggestion(next(_ids), "song", "SONG", 0, part, part, 1.0,
+                       f"{song['title']}  ({part + 1}/{len(parts)})",
+                       [{"v": part + 1, "text": parts[part]}], [], song["name"])
+        self._song = song
+        self.show(s)
+        return True
 
     def show_id(self, sid: int) -> bool:
         for s in self.suggestions:
@@ -309,6 +408,12 @@ class Hub:
         c = self.current
         if not c:
             return False
+        if c.kind == "song":
+            song = getattr(self, "_song", None)
+            nxt = c.verse + direction
+            if not song or not (0 <= nxt < len(song["parts"])):
+                return False
+            return self.show_song(song, nxt)
         anchor = c.verse_end if direction > 0 else c.verse
         nb = self.bible.neighbour(c.osis, c.chapter, anchor, direction)
         if not nb:
@@ -341,12 +446,17 @@ class Hub:
             "style": self.settings.get("display", {}),
         }
 
+    def plan_state(self) -> dict:
+        return {"text": self.plan_text, "items": [asdict(p) for p in self.plan]}
+
     def state(self) -> dict:
         return {
             "display": self.display_state(),
             "transcript": list(self.transcript)[-80:],
             "suggestions": [asdict(s) for s in list(self.suggestions)[-30:]],
             "settings": self.settings,
+            "plan": self.plan_state(),
+            "history": self.history_labels(),
         }
 
 

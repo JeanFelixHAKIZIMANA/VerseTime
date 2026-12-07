@@ -39,5 +39,7 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo Done. Now double-click start.bat
+call create_shortcut.bat
+echo.
+echo Done. Use the Umurongo icon on your Desktop, or double-click start.bat
 pause

@@ -55,7 +55,9 @@ SYSTEM = (
 
 
 class OnlineAssistant:
-    def __init__(self, on_refs: Callable[[list[dict]], None], min_interval_s: float = 12.0):
+    def __init__(self, on_refs: Callable[[list[dict]], None], min_interval_s: float = 12.0,
+                 api_key: str | None = None):
+        self.api_key = api_key
         self.on_refs = on_refs
         self.min_interval_s = min_interval_s
         self._last = 0.0
@@ -71,7 +73,8 @@ class OnlineAssistant:
             return self.status
         try:
             import anthropic
-            self._client = anthropic.Anthropic()  # ANTHROPIC_API_KEY or `ant auth login`
+            # data/config.json "anthropic_api_key", else ANTHROPIC_API_KEY or `ant auth login`
+            self._client = anthropic.Anthropic(api_key=self.api_key) if self.api_key else anthropic.Anthropic()
             self.status = "ready"
         except Exception as e:  # SDK missing or no credentials
             self.enabled = False

@@ -43,6 +43,36 @@ screen follows to the next verse by itself.
 
 Linux/macOS: `./install.sh`, then `./start.sh`.
 
+### One-click start on Sunday
+
+`install.bat` puts an **Umurongo** icon on the Desktop (or run
+`create_shortcut.bat`). It starts the app with offline speech, opens the
+projector screen full screen on the second display (Edge or Chrome) and starts
+listening. Same as `start.bat --projector --offline --listen`.
+
+### Sermon plan
+
+Tab **Sermon plan**: paste the preacher's notes or open a `.txt`/`.docx`. Every
+verse reference in it (e.g. `Yohana 3:16-18; Zaburi 23`) becomes a one-tap
+button, and while listening these passages are checked first (a read verse
+matching ≥80% is shown at once). The whole Bible is still searched as before.
+Saved in `data/sermon_plan.txt`.
+
+### Songs
+
+Tab **Songs**: **+ New**, paste the words with one empty line between verses and
+chorus. Tap a song to show verse 1; `→`/`←` move through the verses. Songs are
+plain text files in `data/songs/` (first line = title). While a song is on the
+screen, only a clearly spoken reference ("Yohana 3:16") replaces it.
+
+### Sermon summary (needs internet)
+
+Button **📝 Incamake** after the sermon: Claude reads the transcript and writes,
+in Kinyarwanda, the main topic, what to remember and one practice to start this
+week, plus the list of verses read. Ready to copy into WhatsApp; also saved in
+`data/sermons/`. Needs `ant auth login` once on this PC (or a Claude API key
+in Settings). Without internet you still get the verse list.
+
 ### Operator keys
 
 `Enter` show the newest detected verse · `←` `→` previous/next verse ·

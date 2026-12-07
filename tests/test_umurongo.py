@@ -271,3 +271,60 @@ def test_no_context_ref_after_unknown_chapter_number():
 def test_verse_ranges_spoken(text, expected):
     refs, _ = find_references(text)
     assert refs and (refs[0].verse, refs[0].verse_end) == expected
+
+
+def test_sermon_plan_checked_first(bible, tmp_path):
+    hub = Hub(bible, None, {"auto_show": "explicit", "display": {}}, QuoteIndex(bible, tmp_path))
+    items = hub.set_plan("Inyigisho: kwizera\nAbaroma 8:28; Zaburi 23\nnotes without refs")
+    assert [i.label for i in items][0] == "Abaroma 8:28"
+    assert any(i.osis == "Ps" and i.chapter == 23 for i in items)
+    hub.add_text("tuzi yuko byose bifatanyiriza hamwe kugira ngo bigirire neza abakunda")
+    assert hub.current and (hub.current.osis, hub.current.verse) == ("Rom", 28)
+    assert hub.current.kind == "plan"
+    assert "Abaroma 8:28" in hub.history_labels()
+
+
+def test_songs_parse_show_step(bible, tmp_path):
+    from umurongo.songs import SongBook, parse_song
+    s = parse_song("Ndashima\n# note\nUmurongo 1\nline 2\n\n\nChorus\n\nVerse 2\n", "x.txt")
+    assert s["title"] == "Ndashima" and s["parts"] == ["Umurongo 1\nline 2", "Chorus", "Verse 2"]
+    book = SongBook(tmp_path / "songs")
+    saved = book.save("Ndashima Yesu", "a\nb\n\nc", None)
+    assert book.get(saved["name"])["parts"] == ["a\nb", "c"]
+    assert book.search("ndashima")
+    hub = Hub(bible, None, {"auto_show": "explicit", "display": {}}, QuoteIndex(bible, tmp_path))
+    assert hub.show_song(book.get(saved["name"]), 0)
+    assert hub.current.kind == "song" and hub.current.label.endswith("(1/2)")
+    assert hub.step(1) and hub.current.verse == 1 and not hub.step(1)
+    # a song on screen is not replaced by speech matching
+    hub.add_text("andyamisha mu cyanya cy ubwatsi bubisi")
+    assert hub.current.kind == "song"
+    assert book.delete(saved["name"]) and not book.get(saved["name"])
+
+
+def test_plan_songs_summary_api(bible, tmp_path):
+    import io
+    import zipfile
+    from fastapi.testclient import TestClient
+    from umurongo.server import create_app
+    from umurongo.songs import SongBook
+    from umurongo.summary import format_summary
+    hub = Hub(bible, None, {"display": {}})
+    c = TestClient(create_app(hub, songs=SongBook(tmp_path / "songs"), data_dir=tmp_path))
+    assert c.post("/api/plan", json={"text": "Yohana 3:16"}).json()["items"][0]["label"] == "Yohana 3:16"
+    assert (tmp_path / "sermon_plan.txt").read_text() == "Yohana 3:16"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Zaburi 23:1</w:t></w:r></w:p>'
+                                        '<w:p><w:r><w:t>Abaroma 8:28</w:t></w:r></w:p></w:body></w:document>')
+    r = c.post("/api/plan/upload?name=plan.docx", content=buf.getvalue()).json()
+    assert [i["label"] for i in r["items"]] == ["Zaburi 23:1", "Abaroma 8:28"]
+    name = c.post("/api/songs", json={"title": "Song A", "lyrics": "one\n\ntwo"}).json()["name"]
+    assert c.get("/api/songs?q=song").json()[0]["parts"] == ["one", "two"]
+    assert c.post("/api/song/show", json={"name": name, "part": 1}).json()["ok"]
+    assert c.get("/api/state").json()["display"]["suggestion"]["kind"] == "song"
+    r = c.post("/api/summary").json()  # no speech yet: still returns the verse list
+    assert not r["ok"] and r["error"] and "*" in r["text"]
+    txt = format_summary("07/12/2026", {"topic": "Kwizera", "remember": ["a", "b"], "practice": "Gusenga"},
+                         ["Yohana 3:16"])
+    assert "Kwizera" in txt and "Gusenga" in txt and "Yohana 3:16" in txt

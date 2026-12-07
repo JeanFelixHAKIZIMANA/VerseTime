@@ -30,7 +30,28 @@ def _safe_name(name: str) -> str:
     return stem + ext
 
 
-def create_app(hub: Hub, save_settings=None, listener_ctl=None, bg_dir: Path | None = None) -> FastAPI:
+def _extract_text(name: str, data: bytes) -> str:
+    """Text from an uploaded sermon plan: .txt or Word .docx."""
+    if name.lower().endswith(".docx"):
+        import io
+        import zipfile
+        from xml.etree import ElementTree as ET
+        ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        xml = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml")
+        paras = []
+        for para in ET.fromstring(xml).iter(ns + "p"):
+            paras.append("".join(t.text or "" for t in para.iter(ns + "t")))
+        return "\n".join(paras)
+    for enc in ("utf-8-sig", "utf-16", "latin-1"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return ""
+
+
+def create_app(hub: Hub, save_settings=None, listener_ctl=None, bg_dir: Path | None = None,
+               songs=None, data_dir: Path | None = None, api_key_fn=None) -> FastAPI:
     app = FastAPI(title="Umurongo")
     if bg_dir:
         Path(bg_dir).mkdir(parents=True, exist_ok=True)
@@ -122,6 +143,87 @@ def create_app(hub: Hub, save_settings=None, listener_ctl=None, bg_dir: Path | N
             return FileResponse(f)
         return JSONResponse({"error": "Not found"}, status_code=404)
 
+    # --- sermon plan --------------------------------------------------------
+    plan_file = Path(data_dir) / "sermon_plan.txt" if data_dir else None
+
+    def _set_plan(text: str) -> dict:
+        hub.set_plan(text)
+        if plan_file:
+            plan_file.write_text(text, encoding="utf-8")
+        st = hub.plan_state()
+        hub.emit("plan", st)
+        return st
+
+    if plan_file and plan_file.exists():
+        hub.set_plan(plan_file.read_text(encoding="utf-8"))
+
+    @app.get("/api/plan")
+    def get_plan():
+        return hub.plan_state()
+
+    @app.post("/api/plan")
+    def post_plan(body: dict):
+        return _set_plan(body.get("text", ""))
+
+    @app.post("/api/plan/upload")
+    async def upload_plan(request: Request, name: str):
+        try:
+            text = _extract_text(name, await request.body())
+        except Exception as e:
+            return JSONResponse({"error": f"Could not read {name}: {e}"}, status_code=400)
+        return _set_plan(text)
+
+    # --- songs ----------------------------------------------------------------
+    @app.get("/api/songs")
+    def list_songs(q: str = ""):
+        if not songs:
+            return []
+        return [{"name": x["name"], "title": x["title"], "parts": x["parts"]} for x in songs.search(q)]
+
+    @app.post("/api/songs")
+    def save_song(body: dict):
+        if not songs:
+            return JSONResponse({"error": "No song folder"}, status_code=400)
+        if not (body.get("lyrics") or "").strip():
+            return JSONResponse({"error": "The song has no words"}, status_code=400)
+        return songs.save(body.get("title", ""), body.get("lyrics", ""), body.get("name") or None)
+
+    @app.delete("/api/songs/{name}")
+    def delete_song(name: str):
+        return {"ok": bool(songs and songs.delete(name))}
+
+    @app.post("/api/song/show")
+    def show_song(body: dict):
+        song = songs.get(body.get("name", "")) if songs else None
+        if not song:
+            return JSONResponse({"ok": False, "error": "Song not found"}, status_code=404)
+        return {"ok": hub.show_song(song, int(body.get("part", 0)))}
+
+    # --- after the service -------------------------------------------------------
+    @app.post("/api/summary")
+    async def summary():
+        import time as _t
+        from .summary import format_summary, make_summary
+        verses = hub.history_labels()
+        text = " ".join(e["text"] for e in hub.transcript if e.get("source") == "asr")
+        date = _t.strftime("%d/%m/%Y")
+        result, error = None, None
+        if len(text.split()) < 40:
+            error = "Not enough sermon speech yet to summarise."
+        else:
+            try:
+                result = await asyncio.to_thread(make_summary, text, verses,
+                                                 api_key_fn() if api_key_fn else None)
+            except Exception as e:  # no internet or no API key: still give the verse list
+                log.warning("summary failed: %s", e)
+                error = f"Summary needs internet and a Claude API key ({e.__class__.__name__})."
+        out = format_summary(date, result, verses)
+        if data_dir:
+            d = Path(data_dir) / "sermons"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / (_t.strftime("%Y-%m-%d_%H%M") + "_summary.txt")).write_text(out, encoding="utf-8")
+        return {"text": out, "ok": result is not None, "error": error}
+
     @app.get("/api/state")
     def state():
         st = hub.state()
@@ -182,6 +284,10 @@ def create_app(hub: Hub, save_settings=None, listener_ctl=None, bg_dir: Path | N
                 hub.settings[k].update(v)
             else:
                 hub.settings[k] = v
+        if "anthropic_api_key" in body and hub.online:
+            hub.online.api_key = body["anthropic_api_key"]
+            if hub.online.enabled:
+                hub.online.enable(True)
         if "online" in body and hub.online:
             hub.online.enable(bool(body["online"]))
         if isinstance(body.get("asr"), dict) and listener_ctl:

@@ -10,3 +10,7 @@ data/bibles/*.db
 data/umurongo.log
 data/backgrounds/
 data/recordings/
+data/projector-browser/
+data/sermons/
+data/sermon_plan.txt
+data/songs/
