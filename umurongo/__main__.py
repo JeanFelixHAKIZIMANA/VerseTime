@@ -43,7 +43,7 @@ DEFAULTS = {
         "google_model": "short",
         "input_device": None,
         "silence_s": 0.5,
-        "max_segment_s": 6.0,
+        "max_segment_s": 9.0,
         "parallel_requests": None,  # default: 4 for online engines, 1 offline
         "vad_threshold": None,
     },

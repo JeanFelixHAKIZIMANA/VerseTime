@@ -163,7 +163,7 @@ class Segmenter:
     at `max_s` seconds, so text keeps flowing while the preacher talks.
     """
 
-    def __init__(self, silence_s: float = 0.5, max_s: float = 6.0, min_s: float = 1.0,
+    def __init__(self, silence_s: float = 0.5, max_s: float = 9.0, min_s: float = 1.0,
                  threshold: float | None = None):
         self.silence_s, self.max_s, self.min_s = silence_s, max_s, min_s
         self.threshold = threshold
@@ -196,15 +196,31 @@ class Segmenter:
                 self.quiet = 0.0
             else:
                 self.quiet += dur
-        end = (self.quiet >= self.silence_s and self.total >= self.min_s) or self.total >= self.max_s
-        if self.buf and end:
-            audio = np.concatenate(self.buf)
-            voiced = self.voiced
-            self.buf, self.voiced, self.quiet, self.total = [], 0.0, 0.0, 0.0
-            if voiced >= 0.3:
-                return normalize_gain(audio)
-        elif self.buf and self.voiced == 0 and self.quiet > 1.0:
+        if self.buf and self.quiet >= self.silence_s and self.total >= self.min_s:
+            return self._flush(len(self.buf))
+        if self.buf and self.total >= self.max_s:
+            # Long run of speech: cut at the quietest moment of the last 2.5 s
+            # (a gap between words) instead of in the middle of a word.
+            n = len(self.buf)
+            look = max(1, int(2.5 / dur))
+            energies = [float(np.mean(b ** 2)) for b in self.buf[n - look:]]
+            cut = n - look + int(np.argmin(energies)) + 1
+            return self._flush(cut)
+        if self.buf and self.voiced == 0 and self.quiet > 1.0:
             self.buf, self.quiet, self.total = [], 0.0, 0.0
+        return None
+
+    def _flush(self, cut: int) -> np.ndarray | None:
+        head, rest = self.buf[:cut], self.buf[cut:]
+        audio = np.concatenate(head)
+        voiced = self.voiced
+        block_s = len(head[0]) / SAMPLE_RATE
+        self.buf = rest
+        self.total = len(rest) * block_s
+        self.voiced = self.total
+        self.quiet = 0.0
+        if voiced >= 0.3:
+            return normalize_gain(audio)
         return None
 
 
@@ -244,7 +260,7 @@ class Listener:
         self.running = False
 
     def _segmenter(self) -> Segmenter:
-        return Segmenter(self.cfg.get("silence_s", 0.5), self.cfg.get("max_segment_s", 6.0),
+        return Segmenter(self.cfg.get("silence_s", 0.5), self.cfg.get("max_segment_s", 9.0),
                          threshold=self.cfg.get("vad_threshold"))
 
     def _mic_loop(self):
