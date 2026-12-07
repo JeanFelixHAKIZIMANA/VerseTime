@@ -27,7 +27,7 @@ DEFAULTS = {
     "bible": None,               # path to primary .db (Kinyarwanda); default: first in data/bibles
     "secondary_bible": None,     # optional second translation shown under the first
     "asr": {
-        "engine": "auto",        # auto | whisper | onnx | none
+        "engine": "auto",        # auto | whisper | onnx | sunbird | google | none
         "whisper_model": "models/whisper-rw",
         "device": "auto",
         "compute_type": "int8",
@@ -36,6 +36,11 @@ DEFAULTS = {
         "onnx_model_type": "nemo-conformer-ctc",
         "onnx_model_dir": "models/rw-conformer-ctc",
         "onnx_quantization": None,
+        "sunbird_token": None,   # online engine: token from Sunbird AI (or env SUNBIRD_TOKEN)
+        "sunbird_language": "kin",
+        "google_project": None,  # online engine: Google Cloud project id
+        "google_location": "eu",
+        "google_model": "short",
         "input_device": None,
         "silence_s": 0.6,
         "max_segment_s": 8.0,
@@ -89,10 +94,15 @@ def _pick_engine(asr_cfg: dict) -> dict:
         if r and r.exists():
             cfg[key] = str(r)
     if cfg["engine"] == "auto":
+        import os
         if Path(cfg["whisper_model"]).exists():
             cfg["engine"] = "whisper"
         elif Path(cfg["onnx_model_dir"]).exists():
             cfg["engine"] = "onnx"
+        elif cfg.get("sunbird_token") or os.environ.get("SUNBIRD_TOKEN"):
+            cfg["engine"] = "sunbird"
+        elif cfg.get("google_project"):
+            cfg["engine"] = "google"
         else:
             cfg["engine"] = "none"
     return cfg
@@ -132,7 +142,7 @@ def cmd_run(args) -> None:
     asr_cfg = _pick_engine(cfg["asr"])
     engine = None
     if asr_cfg["engine"] != "none":
-        print(f"Loading speech model ({asr_cfg['engine']}) ...")
+        print(f"Speech engine: {asr_cfg['engine']}" + (" (online, needs internet)" if asr_cfg["engine"] in ("sunbird", "google") else ""))
         try:
             engine = make_engine(asr_cfg)
         except Exception as e:  # missing package or model: keep running in typing mode
@@ -154,6 +164,7 @@ def cmd_run(args) -> None:
             return bool(lst and lst.running)
         if action == "start" and not (lst and lst.running):
             lst = Listener(engine, lambda txt: hub.add_text(txt, "asr"), asr_cfg, prompt_fn)
+            lst.on_error = lambda msg: hub.emit("asr_error", {"error": msg})
             lst.start(args.wav)
             state["listener"] = lst
         elif action == "stop" and lst:

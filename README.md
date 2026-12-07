@@ -80,6 +80,36 @@ Supported formats: USFM folder/file, OSIS XML, Zefania XML, OpenLP SQLite,
 MyBible SQLite, CSV (`book,chapter,verse,text`, book as USFM id, OSIS id,
 number 1-66 or name) and JSON.
 
+## Online speech-to-text (quickest to set up)
+
+If you don't want to install a speech model, Umurongo can send each sentence
+of audio to an online Kinyarwanda speech service. Verse detection, the Bible
+and the projector still run on the laptop. If the internet drops, the
+transcript pauses and the operator can keep typing or searching.
+
+**Sunbird AI (recommended).** Kinyarwanda is supported (`kin`) by their
+[speech-to-text API](https://docs.sunbird.ai/api-reference/speech/speech-to-text.md)
+([languages](https://docs.sunbird.ai/languages.md)). They list a free tier
+with limited requests per hour ([API page](https://salt.sunbird.ai/API)).
+Get an API key from your Sunbird dashboard (or ask info@sunbird.ai), then put
+it in `data/config.json`:
+
+```json
+{ "asr": { "engine": "sunbird", "sunbird_token": "PASTE-YOUR-KEY" } }
+```
+
+**Google Cloud Speech-to-Text.** Kinyarwanda (`rw-RW`) is available in the
+`eu` region with the `long` and `short` models
+([language list](https://docs.cloud.google.com/speech-to-text/docs/languages)).
+Needs a Google Cloud project with billing, `pip install google-cloud-speech`,
+and `gcloud auth application-default login`, then:
+
+```json
+{ "asr": { "engine": "google", "google_project": "your-project-id" } }
+```
+
+Start the app, click **Tangira kumva** (start listening), and speak.
+
 ## Speech models (offline)
 
 Put one model in `models/` and the app finds it. All are free; check each

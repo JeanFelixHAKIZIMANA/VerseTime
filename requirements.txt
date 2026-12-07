@@ -4,8 +4,11 @@ websockets>=12
 rapidfuzz>=3.6
 numpy>=1.24
 sounddevice>=0.4.6
+httpx>=0.27
 # speech engines (install at least one)
 faster-whisper>=1.1
 onnx-asr[cpu,hub]>=0.12
 # optional online helper
 anthropic>=2.0
+# optional: Google Cloud speech engine
+# google-cloud-speech>=2.26

@@ -7,6 +7,10 @@ Engines (all run fully offline once the model files are on disk):
                  Kinyarwanda model (light, runs on a modest laptop CPU).
   * "onnx"     - onnx-asr with an exported NVIDIA NeMo Kinyarwanda Conformer
                  (stt_rw_conformer_ctc_large, ~120M params, fast on CPU).
+  * "sunbird"  - ONLINE: Sunbird AI speech API (same Whisper model family,
+                 Kinyarwanda = "kin"). Needs internet and a Sunbird token.
+  * "google"   - ONLINE: Google Cloud Speech-to-Text v2, rw-RW (eu region).
+                 Needs internet, a Google Cloud project and credentials.
   * "none"     - no speech; type or paste text in the operator screen.
 """
 from __future__ import annotations
@@ -68,12 +72,82 @@ class OnnxEngine(Engine):
         return out if isinstance(out, str) else str(out)
 
 
+def wav_bytes(audio: np.ndarray) -> bytes:
+    import io
+    import wave
+    pcm = (np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SAMPLE_RATE)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+class SunbirdEngine(Engine):
+    """Online: https://docs.sunbird.ai (POST /tasks/audio/transcriptions)."""
+    name = "sunbird"
+    URL = "https://api.sunbird.ai/tasks/audio/transcriptions"
+
+    def __init__(self, token: str | None, language: str = "kin", timeout: float = 30.0):
+        import os
+
+        import httpx
+        self.token = token or os.environ.get("SUNBIRD_TOKEN") or os.environ.get("AUTH_TOKEN")
+        if not self.token:
+            raise RuntimeError("Sunbird token missing: set asr.sunbird_token in data/config.json "
+                               "or the SUNBIRD_TOKEN environment variable")
+        self.language = language
+        self.client = httpx.Client(timeout=timeout)
+
+    def transcribe(self, audio: np.ndarray, prompt: str = "") -> str:
+        r = self.client.post(
+            self.URL,
+            headers={"accept": "application/json", "Authorization": f"Bearer {self.token}"},
+            files={"audio": ("speech.wav", wav_bytes(audio), "audio/wav")},
+            data={"language": self.language},
+        )
+        r.raise_for_status()
+        return (r.json().get("audio_transcription") or "").strip()
+
+
+class GoogleEngine(Engine):
+    """Online: Google Cloud Speech-to-Text v2. Kinyarwanda (rw-RW) is offered
+    in the "eu" location with the "long" and "short" models."""
+    name = "google"
+
+    def __init__(self, project: str, location: str = "eu", model: str = "short",
+                 language: str = "rw-RW"):
+        from google.api_core.client_options import ClientOptions
+        from google.cloud.speech_v2 import SpeechClient
+        from google.cloud.speech_v2.types import cloud_speech
+        self.ts = cloud_speech
+        self.client = SpeechClient(client_options=ClientOptions(api_endpoint=f"{location}-speech.googleapis.com"))
+        self.recognizer = f"projects/{project}/locations/{location}/recognizers/_"
+        self.config = cloud_speech.RecognitionConfig(
+            auto_decoding_config=cloud_speech.AutoDetectDecodingConfig(),
+            language_codes=[language], model=model)
+
+    def transcribe(self, audio: np.ndarray, prompt: str = "") -> str:
+        req = self.ts.RecognizeRequest(recognizer=self.recognizer, config=self.config, content=wav_bytes(audio))
+        resp = self.client.recognize(request=req)
+        return " ".join(r.alternatives[0].transcript for r in resp.results if r.alternatives).strip()
+
+
 def make_engine(cfg: dict) -> Engine | None:
     kind = cfg.get("engine", "none")
     if kind == "whisper":
         return WhisperEngine(cfg["whisper_model"], cfg.get("device", "auto"),
                              cfg.get("compute_type", "int8"), cfg.get("language", "rw"),
                              cfg.get("beam_size", 1))
+    if kind == "sunbird":
+        return SunbirdEngine(cfg.get("sunbird_token"), cfg.get("sunbird_language", "kin"))
+    if kind == "google":
+        if not cfg.get("google_project"):
+            raise RuntimeError("Set asr.google_project in data/config.json")
+        return GoogleEngine(cfg["google_project"], cfg.get("google_location", "eu"),
+                            cfg.get("google_model", "short"))
     if kind == "onnx":
         return OnnxEngine(cfg.get("onnx_model_type", "nemo-conformer-ctc"), cfg["onnx_model_dir"],
                           cfg.get("onnx_quantization"))
@@ -134,6 +208,7 @@ class Listener:
         self.q: queue.Queue = queue.Queue()
         self.running = False
         self.level = 0.0
+        self.on_error: Callable[[str], None] | None = None
         self._threads: list[threading.Thread] = []
 
     def start(self, wav_path: str | None = None):
@@ -204,8 +279,10 @@ class Listener:
             t0 = time.time()
             try:
                 text = self.engine.transcribe(audio, self.prompt_fn())
-            except Exception:  # keep running during a service
+            except Exception as e:  # keep running during a service (e.g. internet drops)
                 log.exception("ASR failed")
+                if self.on_error:
+                    self.on_error(f"{e.__class__.__name__}: {e}"[:200])
                 continue
             log.info("ASR %.1fs audio in %.1fs: %s", len(audio) / SAMPLE_RATE, time.time() - t0, text)
             if text:
