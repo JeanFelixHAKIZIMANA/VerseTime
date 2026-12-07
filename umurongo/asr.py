@@ -156,29 +156,38 @@ def make_engine(cfg: dict) -> Engine | None:
 
 
 class Segmenter:
-    """Cuts a live audio stream into utterances using an energy threshold.
+    """Cuts a live audio stream into utterances.
 
-    An utterance ends after `silence_s` of quiet, or at `max_s` seconds, so
-    text keeps flowing even when a preacher speaks without pauses.
+    Speech is detected relative to the room's own noise floor (so quiet
+    microphones work too). An utterance ends after `silence_s` of quiet, or
+    at `max_s` seconds, so text keeps flowing while the preacher talks.
     """
 
-    def __init__(self, silence_s: float = 0.6, max_s: float = 8.0, min_s: float = 1.0,
+    def __init__(self, silence_s: float = 0.5, max_s: float = 6.0, min_s: float = 1.0,
                  threshold: float | None = None):
         self.silence_s, self.max_s, self.min_s = silence_s, max_s, min_s
         self.threshold = threshold
-        self.noise = 0.003
+        self.noise: float | None = None
         self.buf: list[np.ndarray] = []
         self.voiced = 0.0
         self.quiet = 0.0
         self.total = 0.0
 
+    def _is_speech(self, rms: float) -> bool:
+        if self.noise is None:
+            self.noise = rms
+        # noise floor: falls fast, rises slowly
+        if rms < self.noise:
+            self.noise = 0.5 * self.noise + 0.5 * rms
+        else:
+            self.noise = 0.997 * self.noise + 0.003 * rms
+        thr = self.threshold or max(0.0006, self.noise * 2.5)
+        return rms > thr
+
     def feed(self, block: np.ndarray) -> np.ndarray | None:
         dur = len(block) / SAMPLE_RATE
         rms = float(np.sqrt(np.mean(block ** 2)) + 1e-9)
-        thr = self.threshold or max(0.006, self.noise * 3)
-        speaking = rms > thr
-        if not speaking:  # track background noise level
-            self.noise = 0.95 * self.noise + 0.05 * rms
+        speaking = self._is_speech(rms)
         if speaking or self.buf:
             self.buf.append(block)
             self.total += dur
@@ -193,10 +202,19 @@ class Segmenter:
             voiced = self.voiced
             self.buf, self.voiced, self.quiet, self.total = [], 0.0, 0.0, 0.0
             if voiced >= 0.3:
-                return audio
-        elif self.buf and not speaking and self.voiced == 0 and self.quiet > 1.0:
+                return normalize_gain(audio)
+        elif self.buf and self.voiced == 0 and self.quiet > 1.0:
             self.buf, self.quiet, self.total = [], 0.0, 0.0
         return None
+
+
+def normalize_gain(audio: np.ndarray, target_peak: float = 0.9) -> np.ndarray:
+    """Boost quiet recordings so the speech service hears them clearly."""
+    peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+    if peak < 1e-4:
+        return audio
+    gain = min(target_peak / peak, 300.0)
+    return (audio * gain).astype(np.float32)
 
 
 class Listener:
@@ -226,7 +244,7 @@ class Listener:
         self.running = False
 
     def _segmenter(self) -> Segmenter:
-        return Segmenter(self.cfg.get("silence_s", 0.6), self.cfg.get("max_segment_s", 8.0),
+        return Segmenter(self.cfg.get("silence_s", 0.5), self.cfg.get("max_segment_s", 6.0),
                          threshold=self.cfg.get("vad_threshold"))
 
     def _mic_loop(self):
@@ -236,6 +254,8 @@ class Listener:
         dev = self.cfg.get("input_device")
         with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
                             blocksize=block, device=dev) as stream:
+            log.info("listening on microphone %s", sd.query_devices(dev, "input")["name"])
+            last_log = time.time()
             while self.running:
                 data, _ = stream.read(block)
                 mono = data[:, 0].copy()
@@ -243,6 +263,9 @@ class Listener:
                 utt = seg.feed(mono)
                 if utt is not None:
                     self.q.put(utt)
+                if time.time() - last_log > 10:
+                    log.info("mic level %.4f, noise floor %.4f", self.level, seg.noise or 0)
+                    last_log = time.time()
 
     def _wav_loop(self, path: str):
         """Play a WAV file in real time (for rehearsals and testing)."""
