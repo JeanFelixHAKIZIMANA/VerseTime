@@ -1,0 +1,50 @@
+name: Export offline Kinyarwanda speech model
+
+# Converts NVIDIA's Kinyarwanda Conformer-CTC (CC-BY-4.0) to ONNX and attaches
+# it to a GitHub release, so the church laptop can run speech-to-text offline.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - tools/export_nemo_kinyarwanda.py
+      - .github/workflows/export-asr-model.yml
+
+permissions:
+  contents: write
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install NeMo (CPU)
+        run: |
+          python -m pip install -U pip wheel
+          pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install "nemo_toolkit[asr]" onnx onnxruntime "onnx-asr[cpu]"
+      - name: Export to ONNX
+        run: python tools/export_nemo_kinyarwanda.py out/rw-conformer-ctc
+      - name: Check the ONNX model with onnx-asr
+        run: |
+          python - <<'PY'
+          import numpy as np, onnx_asr
+          for q in (None, "int8"):
+              m = onnx_asr.load_model("nemo-conformer-ctc", "out/rw-conformer-ctc", quantization=q)
+              t = np.linspace(0, 2, 32000, dtype=np.float32)
+              print(q, repr(m.recognize((0.1 * np.sin(2 * np.pi * 220 * t)).astype(np.float32), sample_rate=16000)))
+          PY
+          ls -la out/rw-conformer-ctc
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out/rw-conformer-ctc
+          tag=asr-rw-conformer-ctc-v1
+          gh release delete "$tag" -y --cleanup-tag || true
+          gh release create "$tag" model.onnx model.int8.onnx vocab.txt config.json \
+            --title "Offline Kinyarwanda speech model" \
+            --notes "NVIDIA stt_rw_conformer_ctc_large (CC-BY-4.0) exported to ONNX for onnx-asr. Put the files in models/rw-conformer-ctc."
