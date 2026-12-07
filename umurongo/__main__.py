@@ -44,6 +44,8 @@ DEFAULTS = {
         "input_device": None,
         "silence_s": 0.4,
         "max_segment_s": 6.0,
+        "mode": "auto",              # online | offline | auto (online, offline when the internet drops)
+        "save_audio": False,         # keep speech pieces in data/recordings/ to compare engines
         "parallel_requests": None,  # default: 4 for online engines, 1 offline
         "vad_threshold": None,
     },
@@ -114,6 +116,42 @@ def _pick_engine(asr_cfg: dict) -> dict:
     return cfg
 
 
+def _build_engines(asr: dict):
+    """Online engine (Sunbird/Google) and offline engine (ONNX/Whisper model on this PC)."""
+    from .asr import SwitchEngine, make_engine
+    import os
+    cfg = dict(asr)
+    for key in ("whisper_model", "onnx_model_dir"):
+        r = _resolve(cfg.get(key))
+        if r and r.exists():
+            cfg[key] = str(r)
+    online = offline = None
+    want = asr.get("engine", "auto")
+    if want in ("auto", "sunbird") and (cfg.get("sunbird_token") or os.environ.get("SUNBIRD_TOKEN")):
+        online = _try_engine({**cfg, "engine": "sunbird"})
+    elif want in ("auto", "google") and cfg.get("google_project"):
+        online = _try_engine({**cfg, "engine": "google"})
+    if want in ("auto", "onnx") and Path(cfg["onnx_model_dir"]).exists():
+        offline = _try_engine({**cfg, "engine": "onnx"})
+    if offline is None and want in ("auto", "whisper") and Path(cfg["whisper_model"]).exists():
+        offline = _try_engine({**cfg, "engine": "whisper"})
+    if not online and not offline:
+        print("No speech engine available; running in typing mode. See README: 'Speech models'.")
+        return cfg, None
+    eng = SwitchEngine(online, offline, asr.get("mode") or "auto")
+    print(f"Speech: online={online.name if online else '-'}  offline={offline.name if offline else '-'}  mode={eng.mode}")
+    return cfg, eng
+
+
+def _try_engine(cfg: dict):
+    from .asr import make_engine
+    try:
+        return make_engine(cfg)
+    except Exception as e:  # missing package or model: keep running
+        print(f"  Could not load {cfg['engine']} speech engine: {e}")
+        return None
+
+
 def cmd_run(args) -> None:
     import uvicorn
 
@@ -145,16 +183,10 @@ def cmd_run(args) -> None:
     if cfg.get("online"):
         print("Online helper:", online.enable(True))
 
-    asr_cfg = _pick_engine(cfg["asr"])
-    engine = None
-    if asr_cfg["engine"] != "none":
-        print(f"Speech engine: {asr_cfg['engine']}" + (" (online, needs internet)" if asr_cfg["engine"] in ("sunbird", "google") else ""))
-        try:
-            engine = make_engine(asr_cfg)
-        except Exception as e:  # missing package or model: keep running in typing mode
-            print(f"  Could not load speech model: {e}\n  Continuing without speech (type text instead).")
-    else:
-        print("No speech model found; running in typing mode. See README: 'Speech models'.")
+    asr_cfg, engine = _build_engines(cfg["asr"])
+    hub.settings["asr"]["mode"] = engine.mode if engine else cfg["asr"].get("mode", "auto")
+    if engine:
+        engine.on_fallback = lambda msg: hub.emit("asr_status", {"status": msg})
 
     state = {"listener": None}
 
@@ -169,6 +201,8 @@ def cmd_run(args) -> None:
         if action == "status":
             return bool(lst and lst.running)
         if action == "start" and not (lst and lst.running):
+            asr_cfg["save_audio"] = hub.settings["asr"].get("save_audio", False)
+            asr_cfg["_recording_dir"] = str(DATA / "recordings" / time.strftime("%Y-%m-%d_%H%M%S"))
             lst = Listener(engine, lambda txt: hub.add_text(txt, "asr"), asr_cfg, prompt_fn)
             lst.on_error = lambda msg: hub.emit("asr_error", {"error": msg})
             lst.on_status = lambda msg: hub.emit("asr_status", {"status": msg})
@@ -176,6 +210,19 @@ def cmd_run(args) -> None:
             state["listener"] = lst
         elif action == "stop" and lst:
             lst.stop()
+        elif action == "info":
+            return {"online": bool(engine.online), "offline": bool(engine.offline), "mode": engine.mode,
+                    "online_name": engine.online.name if engine.online else None,
+                    "offline_name": engine.offline.name if engine.offline else None}
+        elif action == "apply":
+            # speech settings changed: switch engine, restart listening if it was on
+            engine.mode = hub.settings["asr"].get("mode", "auto")
+            hub.settings["asr"]["mode"] = engine.mode
+            if lst and lst.running:
+                lst.stop()
+                time.sleep(0.6)
+                state["listener"] = None
+                return listener_ctl("start")
         return bool(state["listener"] and state["listener"].running)
 
     def level_loop():

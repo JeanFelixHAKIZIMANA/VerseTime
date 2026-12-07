@@ -9,3 +9,4 @@ data/bibles/*.db
 !data/bibles/README.md
 data/umurongo.log
 data/backgrounds/
+data/recordings/

@@ -155,6 +155,53 @@ def make_engine(cfg: dict) -> Engine | None:
     return None
 
 
+class SwitchEngine(Engine):
+    """Online and offline speech engines behind one switch.
+
+    mode "online":  online only.
+    mode "offline": offline only (no internet needed).
+    mode "auto":    online, but a piece of speech is done offline whenever the
+                    online service fails (e.g. the internet drops).
+    """
+
+    def __init__(self, online: Engine | None, offline: Engine | None, mode: str = "auto"):
+        self.online, self.offline = online, offline
+        self.mode = mode
+        self.on_fallback: Callable[[str], None] | None = None
+
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    @mode.setter
+    def mode(self, m: str) -> None:
+        if m == "offline" and not self.offline:
+            m = "online"
+        if m in ("online", "auto") and not self.online:
+            m = "offline"
+        if m == "auto" and not self.offline:
+            m = "online"
+        self._mode = m
+
+    @property
+    def name(self) -> str:  # type: ignore[override]
+        eng = self.offline if self._mode == "offline" else self.online
+        return eng.name if eng else "none"
+
+    def transcribe(self, audio: np.ndarray, prompt: str = "") -> str:
+        if self._mode == "offline":
+            return self.offline.transcribe(audio, prompt)
+        try:
+            return self.online.transcribe(audio, prompt)
+        except Exception as e:
+            if self._mode != "auto" or not self.offline:
+                raise
+            log.warning("online speech failed (%s); using offline engine", e)
+            if self.on_fallback:
+                self.on_fallback(f"Internet problem: used offline speech ({e.__class__.__name__})")
+            return self.offline.transcribe(audio, prompt)
+
+
 class Segmenter:
     """Cuts a live audio stream into utterances.
 
@@ -246,6 +293,8 @@ class Listener:
         self.on_error: Callable[[str], None] | None = None
         self.on_status: Callable[[str], None] | None = None
         self._threads: list[threading.Thread] = []
+        self._save_lock = threading.Lock()
+        self._save_n = 0
 
     def start(self, wav_path: str | None = None):
         self.running = True
@@ -350,7 +399,25 @@ class Listener:
             return None
         if not quiet:
             log.info("ASR %.1fs audio in %.1fs: %s", len(audio) / SAMPLE_RATE, time.time() - t0, text)
+            self._save(audio, text)
         return text
+
+    def _save(self, audio: np.ndarray, text: str) -> None:
+        """Keep each piece of speech with its transcript (for testing engines)."""
+        folder = self.cfg.get("_recording_dir")
+        if not (self.cfg.get("save_audio") and folder):
+            return
+        try:
+            with self._save_lock:
+                self._save_n += 1
+                n = self._save_n
+            d = Path(folder)
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"{n:04d}.wav").write_bytes(wav_bytes(audio))
+            with open(d / "transcripts.tsv", "a", encoding="utf-8") as f:
+                f.write(f"{n:04d}.wav\t{self.engine.name}\t{text.replace(chr(9), ' ')}\n")
+        except Exception:
+            log.exception("could not save audio")
 
     def _deliver_loop(self, pending: "queue.Queue"):
         while True:

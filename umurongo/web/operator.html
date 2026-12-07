@@ -88,6 +88,13 @@
       </div>
       <h3 style="font-size:13px;color:var(--muted);margin:18px 0 8px">Settings</h3>
       <div style="display:flex;flex-direction:column;gap:9px">
+        <label id="speechRow">Speech-to-text
+          <select id="asrMode" style="width:auto">
+            <option value="auto">Online, offline if internet drops</option>
+            <option value="online">Online only</option>
+            <option value="offline">Offline only (this computer)</option>
+          </select></label>
+        <label><input type="checkbox" id="saveAudio"> Save speech recordings (to compare online vs offline)</label>
         <label>Auto-show
           <select id="autoShow" style="width:auto">
             <option value="explicit">Spoken references (Yohana 3:16)</option>
@@ -214,8 +221,20 @@ $("bgFile").onchange = async (e) => {
   if (lastUrl) saveSetting({ display: { bg_mode: (S.settings.display || {}).bg_mode === "random" ? "random" : "image", bg_image: lastUrl } });
 };
 
+function renderSpeech(sp, st) {
+  if (!sp) { $("speechRow").style.display = "none"; return; }
+  for (const o of $("asrMode").options) {
+    o.disabled = (o.value === "offline" && !sp.offline) || (o.value !== "offline" && !sp.online)
+      || (o.value === "auto" && !sp.offline);
+  }
+  $("asrMode").value = sp.mode;
+  $("asrMode").title = `Online: ${sp.online_name || "not set up"} · Offline: ${sp.offline_name || "no model installed"}`;
+  $("saveAudio").checked = !!(st.asr || {}).save_audio;
+}
+
 function renderSettings(st) {
   const dd = st.display || {};
+  renderSpeech(S.speech, st);
   $("bgMode").value = dd.bg_mode || "color";
   $("bgDim").value = dd.bg_dim ?? 0.45;
   $("bgEvery").value = String(dd.bg_change_s || 0);
@@ -293,6 +312,8 @@ $("bgMode").onchange = e => {
 $("bgDim").oninput = e => saveSetting({ display: { bg_dim: parseFloat(e.target.value) } });
 $("bgEvery").onchange = e => saveSetting({ display: { bg_change_s: parseInt(e.target.value) } });
 $("autoShow").onchange = e => saveSetting({ auto_show: e.target.value });
+$("asrMode").onchange = async e => { await saveSetting({ asr: { mode: e.target.value } }); const st = await api("/api/state"); S.speech = st.speech; renderSpeech(S.speech, S.settings); setListen(st.listening); };
+$("saveAudio").onchange = e => saveSetting({ asr: { save_audio: e.target.checked } });
 $("quoteBar").oninput = e => { $("quoteBarV").textContent = e.target.value + "%"; };
 $("quoteBar").onchange = e => saveSetting({ quote_show_score: parseInt(e.target.value) });
 $("autoFollow").onchange = e => saveSetting({ auto_follow: e.target.checked });

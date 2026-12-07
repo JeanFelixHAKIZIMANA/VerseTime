@@ -127,6 +127,7 @@ def create_app(hub: Hub, save_settings=None, listener_ctl=None, bg_dir: Path | N
         st = hub.state()
         st["listening"] = bool(listener_ctl and listener_ctl("status"))
         st["online"] = hub.online.status if hub.online else "off"
+        st["speech"] = listener_ctl("info") if listener_ctl else None
         return st
 
     @app.get("/api/books")
@@ -183,6 +184,8 @@ def create_app(hub: Hub, save_settings=None, listener_ctl=None, bg_dir: Path | N
                 hub.settings[k] = v
         if "online" in body and hub.online:
             hub.online.enable(bool(body["online"]))
+        if isinstance(body.get("asr"), dict) and listener_ctl:
+            listener_ctl("apply")
         if save_settings:
             save_settings(hub.settings)
         hub.emit("display", hub.display_state())

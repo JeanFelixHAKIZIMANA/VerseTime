@@ -203,3 +203,43 @@ def test_no_context_ref_after_unknown_chapter():
     assert refs == []
     refs, _ = find_references("matayo karindwi umunwa makumyabiri n umwe", Context("Acts", 2, 38))
     assert all(r.osis != "Acts" for r in refs)
+
+
+def test_switch_engine_falls_back_offline():
+    import numpy as np
+    from umurongo.asr import Engine, SwitchEngine
+
+    class Online(Engine):
+        name = "sunbird"
+        def transcribe(self, audio, prompt=""):
+            raise ConnectionError("no internet")
+
+    class Offline(Engine):
+        name = "onnx"
+        def transcribe(self, audio, prompt=""):
+            return "yohana 3:16"
+
+    e = SwitchEngine(Online(), Offline(), "auto")
+    notes = []
+    e.on_fallback = notes.append
+    assert e.transcribe(np.zeros(160)) == "yohana 3:16" and notes
+    e.mode = "online"
+    with pytest.raises(ConnectionError):
+        e.transcribe(np.zeros(160))
+    assert SwitchEngine(Online(), None, "offline").mode == "online"
+    assert SwitchEngine(None, Offline(), "auto").mode == "offline"
+
+
+def test_listener_saves_audio(tmp_path):
+    import numpy as np
+    from umurongo.asr import Engine, Listener
+
+    class E(Engine):
+        name = "onnx"
+        def transcribe(self, audio, prompt=""):
+            return "amen"
+
+    lst = Listener(E(), lambda t: None, {"save_audio": True, "_recording_dir": str(tmp_path / "rec")})
+    assert lst._safe_transcribe(np.zeros(16000, dtype=np.float32)) == "amen"
+    assert (tmp_path / "rec" / "0001.wav").exists()
+    assert "amen" in (tmp_path / "rec" / "transcripts.tsv").read_text()
