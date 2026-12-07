@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a1f3d"/><stop offset="1" stop-color="#3d0c1f"/></linearGradient></defs>
+<rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)"/>
+<!-- book cover with cross -->
+<rect x="62" y="40" width="132" height="176" rx="14" fill="#fff4dc"/>
+<rect x="62" y="40" width="20" height="176" rx="8" fill="#e8d6ad"/>
+<path d="M138 64 V112 M122 80 H154" stroke="#c99a2e" stroke-width="10" stroke-linecap="round"/>
+<!-- sound wave line -->
+<path d="M28 168 H70 L82 146 L96 192 L110 132 L124 200 L138 150 L150 176 L162 168 H228" fill="none" stroke="#f5c542" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
