@@ -253,6 +253,9 @@ def main(argv=None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S",
                         handlers=[logging.StreamHandler(),
                                   logging.FileHandler(DATA / "umurongo.log", encoding="utf-8")])
+    # errors in background threads go to the log too
+    threading.excepthook = lambda a: logging.getLogger("umurongo").error(
+        "thread %s crashed", a.thread.name if a.thread else "?", exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
     p = argparse.ArgumentParser(prog="umurongo", description="Offline Kinyarwanda sermon verse finder")
     sub = p.add_subparsers(dest="cmd", required=True)
 

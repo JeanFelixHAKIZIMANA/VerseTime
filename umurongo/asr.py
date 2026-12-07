@@ -302,7 +302,7 @@ class Listener:
         """
         from concurrent.futures import ThreadPoolExecutor
         online = self.engine.name in ("sunbird", "google")
-        workers = int(self.cfg.get("parallel_requests", 4 if online else 1))
+        workers = int(self.cfg.get("parallel_requests") or (4 if online else 1))
         pool = ThreadPoolExecutor(max_workers=max(1, workers))
         pending: "queue.Queue" = queue.Queue()
         threading.Thread(target=self._deliver_loop, args=(pending,), daemon=True).start()
