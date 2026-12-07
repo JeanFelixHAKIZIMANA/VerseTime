@@ -271,6 +271,20 @@ class Listener:
         self.q.put(np.zeros(SAMPLE_RATE // 2, dtype=np.float32))
 
     def _asr_loop(self):
+        """Send utterances to the engine as they arrive.
+
+        Online engines get several requests in flight at once, so a slow
+        reply never holds up the next sentence; results are still delivered
+        in the order they were spoken.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        online = self.engine.name in ("sunbird", "google")
+        workers = int(self.cfg.get("parallel_requests", 4 if online else 1))
+        pool = ThreadPoolExecutor(max_workers=max(1, workers))
+        pending: "queue.Queue" = queue.Queue()
+        threading.Thread(target=self._deliver_loop, args=(pending,), daemon=True).start()
+        if online:  # wake the service up so the first sentence is not slow
+            pool.submit(self._safe_transcribe, np.zeros(SAMPLE_RATE // 2, dtype=np.float32), quiet=True)
         while self.running:
             try:
                 audio = self.q.get(timeout=0.5)
@@ -278,21 +292,37 @@ class Listener:
                 continue
             if not np.any(audio):
                 continue
-            t0 = time.time()
             log.info("sending %.1fs of audio to %s", len(audio) / SAMPLE_RATE, self.engine.name)
             if self.on_status:
                 self.on_status(f"Transcribing {len(audio) / SAMPLE_RATE:.0f}s of speech...")
-            try:
-                text = self.engine.transcribe(audio, self.prompt_fn())
-            except Exception as e:  # keep running during a service (e.g. internet drops)
-                log.exception("ASR failed")
-                if self.on_error:
-                    self.on_error(f"{e.__class__.__name__}: {e}"[:200])
-                continue
+            pending.put(pool.submit(self._safe_transcribe, audio))
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    def _safe_transcribe(self, audio: np.ndarray, quiet: bool = False) -> str | None:
+        t0 = time.time()
+        try:
+            text = self.engine.transcribe(audio, self.prompt_fn())
+        except Exception as e:  # keep running during a service (e.g. internet drops)
+            if quiet:
+                return None
+            log.exception("ASR failed")
+            if self.on_error:
+                self.on_error(f"{e.__class__.__name__}: {e}"[:200])
+            return None
+        if not quiet:
             log.info("ASR %.1fs audio in %.1fs: %s", len(audio) / SAMPLE_RATE, time.time() - t0, text)
+        return text
+
+    def _deliver_loop(self, pending: "queue.Queue"):
+        while True:
+            fut = pending.get()
+            try:
+                text = fut.result(timeout=120)
+            except Exception:
+                continue
             if text:
                 self.on_text(text)
-            elif self.on_status:
+            elif text is not None and self.on_status:
                 self.on_status("Heard sound but no words came back")
 
 
