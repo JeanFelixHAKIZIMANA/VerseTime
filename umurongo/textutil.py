@@ -143,9 +143,13 @@ def parse_number(tokens: list[str], i: int, allow_ordinal_one: bool = True) -> t
         j = k + 2
         stage = 2
 
-    # units
+    # units. After tens the "na"/"n" is required: "icumi na kane" is 14, but
+    # "Yohana icumi kane" is John 10:4 (preachers drop the linker between
+    # chapter and verse, never inside a number).
     k = skip_and(j) if stage in (1, 2) else j
-    if k < n and tokens[k] in UNITS:
+    if stage in (1, 2) and k == j:
+        pass
+    elif k < n and tokens[k] in UNITS:
         total += UNITS[tokens[k]]
         j = k + 1
     elif k < n and tokens[k].isdigit() and stage in (1, 2):
@@ -155,3 +159,47 @@ def parse_number(tokens: list[str], i: int, allow_ordinal_one: bool = True) -> t
     if j == i:
         return None
     return total, j - i
+
+
+# --- numbers -> Kinyarwanda words (for training prompts) ------------------
+# "na" + ordinal-like form (cumi na gatatu) or "n'" + counting form (cumi n'eshatu).
+_UNIT_NA = ["", "rimwe", "kabiri", "gatatu", "kane", "gatanu", "gatandatu", "karindwi", "umunani", "icyenda"]
+_UNIT_N = ["", "umwe", "ebyiri", "eshatu", "enye", "eshanu", "esheshatu", "irindwi", "umunani", "icyenda"]
+_TENS_CLASS = ["", "", "", "itatu", "ine", "itanu", "itandatu", "irindwi", "inani", "icyenda"]
+
+
+def number_words(n: int, style: str = "na") -> str:
+    """Spoken Kinyarwanda for 1..199 the way preachers say chapter/verse numbers.
+
+    style "na": 23 -> "makumyabiri na gatatu"; style "n": 23 -> "makumyabiri n'eshatu".
+    """
+    if not 1 <= n <= 199:
+        raise ValueError(n)
+    parts: list[str] = []
+    if n >= 100:
+        parts.append("ijana")
+        n -= 100
+    tens, unit = divmod(n, 10)
+    if tens:
+        word = "icumi" if tens == 1 and not unit and not parts else "cumi" if tens == 1 else \
+            "makumyabiri" if tens == 2 else f"mirongo {_TENS_CLASS[tens]}"
+        if parts:
+            word = f"na {word}"
+        parts.append(word)
+    if unit:
+        if not parts:
+            parts.append(_UNIT_NA[unit])
+        elif style == "n" and _UNIT_N[unit][0] in "aeiou" or _UNIT_NA[unit][0] in "aeiou":
+            parts.append(f"n'{_UNIT_N[unit]}")
+        else:
+            parts.append(f"na {_UNIT_NA[unit]}")
+    return " ".join(parts)
+
+
+def asr_transcript(s: str) -> str:
+    """Text the way the Kinyarwanda Conformer writes it: lowercase letters,
+    apostrophes and single spaces (used for training manifests)."""
+    s = strip_accents(s).lower().replace("’", "'").replace("`", "'")
+    s = re.sub(r"[^a-z' ]+", " ", s)
+    s = re.sub(r"\s*'\s*", "'", s)
+    return re.sub(r"\s+", " ", s).strip(" '")

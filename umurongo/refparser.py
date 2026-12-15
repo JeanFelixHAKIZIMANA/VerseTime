@@ -143,13 +143,20 @@ def _parse_range(tokens: list[str], j: int, verse: int) -> tuple[int, int] | Non
     return None
 
 
-def _parse_chapter_verse(tokens: list[str], j: int, allow_linker: bool):
+TENS_START = {"cumi", "icumi", "makumyabiri", "makumyabili", "mirongo", "ijana"}
+# Books usually cited by chapter alone, so a bare number after the name is a chapter.
+BARE_CHAPTER_BOOKS = {"Ps"}
+
+
+def _parse_chapter_verse(tokens: list[str], j: int, allow_linker: bool, bare_chapter_ok: bool = False):
     """Parse chapter (and optional verse/range) starting at j.
 
     Returns (chapter, verse, verse_end, new_j) or None.
     """
     n = len(tokens)
     chapter = None
+    if j + 1 < n and tokens[j] in {"mu", "muri"} and tokens[j + 1] in CHAPTER_WORDS:
+        j += 1                                  # "Yohana mu gice cya gatatu"
     if j < n and tokens[j].isdigit():
         chapter = int(tokens[j])
         j += 1
@@ -191,6 +198,12 @@ def _parse_chapter_verse(tokens: list[str], j: int, allow_linker: bool):
         if not v:
             r2 = parse_number(tokens, k, False)
             v = (r2[0], k + r2[1]) if r2 else None
+        if not v and k + 1 < n and tokens[k] in {"na", "n"} and tokens[k + 1] in TENS_START:
+            # "Abaroma umunani na makumyabiri n umunani" (8:28)
+            r2 = parse_number(tokens, k + 1, False)
+            v = (r2[0], k + 1 + r2[1]) if r2 else None
+        if not v and bare_chapter_ok:
+            return chapter, None, None, k         # "Zaburi makumyabiri n eshatu"
         if not v or not (1 <= v[0] <= MAX_VERSE):
             return None
         verse, j = v
@@ -255,6 +268,7 @@ def find_references(text_or_tokens, ctx: Context | None = None) -> tuple[list[Re
             start = i
             j = i + ln
             osis = None
+            bare = False
             if kind == "book":
                 osis = val
             else:
@@ -267,6 +281,11 @@ def find_references(text_or_tokens, ctx: Context | None = None) -> tuple[list[Re
                     if j + 1 < n and tokens[j] in LINKERS and tokens[j + 1] in ORDINAL_BOOK_NUM:
                         num = ORDINAL_BOOK_NUM[tokens[j + 1]]
                         after = _parse_chapter_verse(tokens, j + 2, allow_linker=False)
+                        if not after and not (val.startswith("yoh") and num > 1):
+                            # "Samweli wa mbere cumi na karindwi" = 1 Samuel 17 (chapter only).
+                            # 2/3 John have one chapter, so there it is John 2/3 instead.
+                            after = parse_number(tokens, j + 2, False)
+                            bare = bool(after)
                         if after and num in mapping:
                             osis, j = mapping[num], j + 2
                     if osis is None:
@@ -275,7 +294,8 @@ def find_references(text_or_tokens, ctx: Context | None = None) -> tuple[list[Re
                         else:
                             osis = mapping[1]
                             conf *= 0.8
-            cv = _parse_chapter_verse(tokens, j, allow_linker=True)
+            cv = _parse_chapter_verse(tokens, j, allow_linker=True,
+                                      bare_chapter_ok=bare or osis in BARE_CHAPTER_BOOKS)
             if cv:
                 ch, vs, ve, j2 = cv
                 refs.append(Reference(osis, ch, vs, ve, start, j2, conf, "explicit"))
