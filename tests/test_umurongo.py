@@ -365,3 +365,70 @@ def test_inputs_api(bible):
 def test_resolve_input_device_default():
     from umurongo.asr import resolve_input_device
     assert resolve_input_device(None) is None and resolve_input_device("") is None and resolve_input_device("3") == 3
+
+
+# --- spoken references without "igice"/"umurongo" and training data -------
+@pytest.mark.parametrize("text,expected", [
+    ("Yohana gatatu kabiri", ["Yohana 3:2"]),
+    ("Yohana icumi kane", ["Yohana 10:4"]),              # 10:4, not 14
+    ("Yohana cumi na kane umurongo wa mbere", ["Yohana 14:1"]),
+    ("Yohana mu gice cya gatatu", ["Yohana 3"]),
+    ("Zaburi makumyabiri n eshatu", ["Zaburi 23"]),
+    ("Zaburi ijana na mirongo itatu rimwe", ["Zaburi 130:1"]),
+    ("Abaroma umunani na makumyabiri n umunani", ["Abaroma 8:28"]),
+    ("Samweli wa mbere cumi na karindwi", ["1 Samweli 17"]),
+    ("Abakorinto ya kabiri icumi kane", ["2 Abakorinto 10:4"]),
+    ("Yesu yavuze gatatu kabiri", []),
+])
+def test_spoken_bare_numbers(text, expected):
+    assert labels(text) == expected
+
+
+def test_number_words_round_trip():
+    from umurongo.textutil import number_words
+    for n in range(1, 200):
+        for style in ("na", "n"):
+            toks = tokenize(number_words(n, style))
+            assert parse_number(toks, 0) == (n, len(toks)), (n, style)
+
+
+def test_training_prompts_parse(tmp_path):
+    from umurongo.training import make_prompts, read_prompts, write_prompts
+    db = tmp_path / "b.db"
+    import_bible(_csv_bible(tmp_path), db, "T")
+    rows, rejected = make_prompts(db, n=200)
+    assert len([r for r in rows if r[1]]) >= 50 and not rejected
+    got = read_prompts(write_prompts(rows, tmp_path / "p.tsv"))
+    assert all(set(p["transcript"]) <= set("abcdefghijklmnopqrstuvwxyz' ") for p in got)
+
+
+def test_record_api(tmp_path):
+    import io
+    import wave
+    from fastapi.testclient import TestClient
+    from umurongo.server import create_app
+    hub = Hub(import_bible(_csv_bible(tmp_path), tmp_path / "b.db", "T"), None, {}, None)
+    c = TestClient(create_app(hub, data_dir=tmp_path))
+    assert c.get("/api/training/next", params={"speaker": ""}).status_code == 400
+    r = c.get("/api/training/next", params={"speaker": "Jean Paul"}).json()
+    pid = r["prompt"]["id"]
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(b"\0\0" * 16000)
+    assert c.post(f"/api/training/clip?speaker=Jean Paul&id={pid}", content=buf.getvalue()).json()["ok"]
+    assert (tmp_path / "training/clips/Jean-Paul" / f"{pid}.wav").exists()
+    r2 = c.get("/api/training/next", params={"speaker": "Jean Paul"}).json()
+    assert r2["done"] == 1 and r2["prompt"]["id"] != pid
+    assert c.post(f"/api/training/clip?speaker=x&id={pid}", content=b"junk").status_code == 400
+
+
+def _csv_bible(tmp_path):
+    from umurongo.books import BOOKS
+    f = tmp_path / "bible.csv"
+    with open(f, "w", encoding="utf-8") as out:
+        out.write("book,chapter,verse,text\n")
+        for b in BOOKS:
+            for ch in (1, 2, 3, 13, 23):
+                for v in range(1, 21):
+                    out.write(f"{b.num},{ch},{v},ijambo {v}\n")
+    return f

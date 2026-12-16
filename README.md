@@ -185,6 +185,10 @@ Microphones: `python -m umurongo devices`, then set `"asr": {"input_device": N}`
 A wired lapel/handheld mic or a feed from the church mixer works far better
 than the laptop's built-in mic.
 
+**Train the offline model on church speech** (spoken references such as
+"Yohana gatatu kabiri", your preachers' voices, your microphone): record at
+`/record`, then fine-tune on a free Kaggle GPU. See [TRAINING.md](TRAINING.md).
+
 ## Online helper (optional)
 
 Tick **Online helper** in the operator screen. Every ~12 s it sends the last

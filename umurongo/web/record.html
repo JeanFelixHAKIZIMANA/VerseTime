@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="rw">
+<head>
+<meta charset="utf-8">
+<title>Umurongo – record training voices</title>
+<link rel="icon" href="/static/icon/umurongo.svg">
+<style>
+  :root { --bg:#f4f2ee; --panel:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#e3e0da; --accent:#7a1f3d; --gold:#c9961a; --ok:#1a7f4b; --warn:#b26a00; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:"Segoe UI","Noto Sans",Roboto,Helvetica,Arial,sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:12px 20px; background:var(--accent); color:#fff4dc; }
+  header img { width:32px; height:32px; }
+  header h1 { font-size:18px; margin:0; font-weight:600; }
+  header .stats { margin-left:auto; font-size:14px; opacity:.9; }
+  main { max-width:900px; margin:24px auto; padding:0 16px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:20px 24px; margin-bottom:16px; }
+  label { font-size:14px; color:var(--muted); }
+  input, select { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  #prompt { font-size:clamp(26px,4.2vw,44px); line-height:1.25; font-weight:600; min-height:2.6em; margin:8px 0 4px; }
+  #ref { color:var(--muted); font-size:15px; min-height:1.2em; }
+  button { font:inherit; padding:10px 18px; border-radius:10px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.rec { background:#c62828; border-color:#c62828; color:#fff; min-width:170px; }
+  button:disabled { opacity:.45; cursor:default; }
+  kbd { font-size:12px; border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 5px; color:var(--muted); margin-left:6px; background:#fafafa; }
+  button.primary kbd, button.rec kbd { color:#fff; background:transparent; border-color:rgba(255,255,255,.5); }
+  .meter { height:10px; background:#eee; border-radius:5px; overflow:hidden; flex:1; min-width:160px; }
+  .meter div { height:100%; width:0; background:var(--ok); transition:width .08s; }
+  #msg { min-height:1.4em; font-size:14px; }
+  .warn { color:var(--warn); } .ok { color:var(--ok); }
+  .help { font-size:14px; color:var(--muted); line-height:1.5; }
+  audio { height:36px; }
+</style>
+</head>
+<body>
+<header>
+  <img src="/static/icon/umurongo.svg" alt="">
+  <h1>Umurongo · Record voices for the speech model</h1>
+  <div class="stats" id="stats"></div>
+</header>
+<main>
+  <div class="card row">
+    <label for="speaker">Your name (izina)</label>
+    <input id="speaker" placeholder="e.g. pastor-jean" size="18">
+    <label for="mic">Microphone</label>
+    <select id="mic"></select>
+    <div class="meter"><div id="level"></div></div>
+  </div>
+
+  <div class="card">
+    <div class="help">Soma mu ijwi riranguruye nk'uko ubwiriza: read the words below aloud the way you say them in church.</div>
+    <div id="prompt">…</div>
+    <div id="ref"></div>
+    <div class="row" style="margin-top:16px">
+      <button class="rec" id="recBtn">● Record<kbd>Space</kbd></button>
+      <audio id="play" controls></audio>
+      <button class="primary" id="saveBtn" disabled>Save &amp; next<kbd>Enter</kbd></button>
+      <button id="skipBtn">Skip<kbd>S</kbd></button>
+    </div>
+    <div id="msg"></div>
+  </div>
+
+  <div class="card help">
+    <b>Tips.</b> Record where you normally preach if you can: the real microphone, the real room.
+    Speak at your normal speed and say numbers the way you always do. If you said something
+    different from the text, record again (press Space). Several different voices help more than
+    many clips from one voice. Recordings stay on this computer in <code>data/training/clips</code>.
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let prompt = null, stream = null, ctx = null, node = null, src = null;
+let chunks = [], recording = false, wav = null, rate = 48000;
+
+$("speaker").value = localStorage.getItem("umurongo.speaker") || "";
+$("speaker").onchange = () => { localStorage.setItem("umurongo.speaker", $("speaker").value.trim()); next(); };
+
+function msg(t, cls = "") { $("msg").textContent = t; $("msg").className = cls; }
+
+async function listMics() {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audioinput");
+  const keep = localStorage.getItem("umurongo.mic");
+  $("mic").innerHTML = devs.map(d => `<option value="${d.deviceId}">${d.label || "Microphone"}</option>`).join("");
+  if (keep && devs.some(d => d.deviceId === keep)) $("mic").value = keep;
+}
+$("mic").onchange = async () => { localStorage.setItem("umurongo.mic", $("mic").value); await openMic(); };
+
+async function openMic() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (ctx) await ctx.close();
+  // no echo cancellation / noise suppression: train on the sound the app really gets
+  stream = await navigator.mediaDevices.getUserMedia({ audio: {
+    deviceId: $("mic").value ? { exact: $("mic").value } : undefined,
+    echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+  ctx = new AudioContext();
+  rate = ctx.sampleRate;
+  src = ctx.createMediaStreamSource(stream);
+  node = ctx.createScriptProcessor(4096, 1, 1);
+  node.onaudioprocess = e => {
+    const x = e.inputBuffer.getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i]));
+    $("level").style.width = Math.min(100, peak * 130) + "%";
+    $("level").style.background = peak > 0.98 ? "#c62828" : "var(--ok)";
+    if (recording) chunks.push(new Float32Array(x));
+  };
+  src.connect(node); node.connect(ctx.destination);
+}
+
+async function toWav16k(parts) {
+  const n = parts.reduce((a, p) => a + p.length, 0);
+  const buf = new AudioBuffer({ length: n, sampleRate: rate, numberOfChannels: 1 });
+  let off = 0; for (const p of parts) { buf.copyToChannel(p, 0, off); off += p.length; }
+  const out = Math.ceil(n * 16000 / rate);
+  const oc = new OfflineAudioContext(1, out, 16000);
+  const s = oc.createBufferSource(); s.buffer = buf; s.connect(oc.destination); s.start();
+  const y = (await oc.startRendering()).getChannelData(0);
+  const dv = new DataView(new ArrayBuffer(44 + y.length * 2));
+  const str = (o, t) => [...t].forEach((c, i) => dv.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); dv.setUint32(4, 36 + y.length * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true);
+  dv.setUint16(34, 16, true); str(36, "data"); dv.setUint32(40, y.length * 2, true);
+  let peak = 0;
+  for (let i = 0; i < y.length; i++) {
+    const v = Math.max(-1, Math.min(1, y[i])); peak = Math.max(peak, Math.abs(v));
+    dv.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+  }
+  return { blob: new Blob([dv], { type: "audio/wav" }), seconds: y.length / 16000, peak };
+}
+
+async function toggle() {
+  if (!prompt) return;
+  if (!ctx) { try { await openMic(); await listMics(); } catch (e) { msg("Microphone not available: " + e.message, "warn"); return; } }
+  if (ctx.state === "suspended") await ctx.resume();
+  if (!recording) {
+    chunks = []; wav = null; recording = true;
+    $("recBtn").innerHTML = "■ Stop<kbd>Space</kbd>"; $("saveBtn").disabled = true; msg("Recording… read the text, then press Space.");
+  } else {
+    recording = false;
+    $("recBtn").innerHTML = "● Record again<kbd>Space</kbd>";
+    wav = await toWav16k(chunks);
+    $("play").src = URL.createObjectURL(wav.blob);
+    const warn = wav.seconds < 0.8 ? "Very short – did it record?" : wav.peak < 0.05 ? "Very quiet – move closer to the microphone." :
+                 wav.peak > 0.99 ? "Too loud (clipping) – move back a little." : "";
+    msg(warn || `${wav.seconds.toFixed(1)} s recorded. Listen if you like, then Save & next.`, warn ? "warn" : "ok");
+    $("saveBtn").disabled = false;
+  }
+}
+
+async function save() {
+  if (!wav || recording) return;
+  const spk = $("speaker").value.trim();
+  const r = await fetch(`/api/training/clip?speaker=${encodeURIComponent(spk)}&id=${prompt.id}`, { method: "POST", body: wav.blob });
+  if (!r.ok) { msg("Not saved: " + ((await r.json()).detail || r.status), "warn"); return; }
+  msg("Saved.", "ok");
+  next();
+}
+
+async function next(after = "") {
+  const spk = $("speaker").value.trim();
+  wav = null; $("saveBtn").disabled = true; $("play").removeAttribute("src");
+  $("recBtn").innerHTML = "● Record<kbd>Space</kbd>";
+  if (!spk) { prompt = null; $("prompt").textContent = "Write your name above to start."; $("ref").textContent = ""; return; }
+  const r = await (await fetch(`/api/training/next?speaker=${encodeURIComponent(spk)}&after=${after}`)).json();
+  prompt = r.prompt;
+  $("prompt").textContent = prompt ? prompt.prompt : "All prompts recorded – thank you! Murakoze cyane.";
+  $("ref").textContent = prompt && prompt.ref ? "(" + (prompt.label || prompt.ref) + ")" : "";
+  $("stats").textContent = `You: ${r.done}/${r.total} · Everyone: ${r.all_clips} clips, ${r.all_minutes} min`;
+}
+
+$("recBtn").onclick = toggle;
+$("saveBtn").onclick = save;
+$("skipBtn").onclick = () => prompt && next(prompt.id);
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.code === "Space") { e.preventDefault(); toggle(); }
+  else if (e.key === "Enter") { e.preventDefault(); save(); }
+  else if (e.key.toLowerCase() === "s" && !recording) { prompt && next(prompt.id); }
+});
+next();
+</script>
+</body>
+</html>

@@ -8,7 +8,7 @@ import random
 import re
 from pathlib import Path
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -319,5 +319,77 @@ def create_app(hub: Hub, save_settings=None, listener_ctl=None, bg_dir: Path | N
                 await ws.receive_text()  # keep-alive pings from the page
         except WebSocketDisconnect:
             clients.discard(ws)
+
+    # --- training data: people read prompts aloud at /record -------------------
+    train_dir = Path(data_dir or ".") / "training"
+
+    def _speaker(name: str) -> str:
+        name = re.sub(r"[^A-Za-z0-9_-]+", "-", (name or "").strip()).strip("-")[:40]
+        if not name:
+            raise HTTPException(400, "speaker name needed")
+        return name
+
+    def _prompts() -> list[dict]:
+        from .training import make_prompts, read_prompts, write_prompts
+        f = train_dir / "prompts.tsv"
+        if not f.exists():
+            write_prompts(make_prompts(hub.bible.path, n=500)[0], f)
+        return read_prompts(f)
+
+    def _done(spk: str) -> set[str]:
+        return {p.stem for p in (train_dir / "clips" / spk).glob("*.wav")}
+
+    @app.get("/record")
+    def record_page():
+        return FileResponse(WEB / "record.html", headers=NO_CACHE)
+
+    @app.get("/api/training/next")
+    def training_next(speaker: str, after: str = ""):
+        spk = _speaker(speaker)
+        prompts, done = _prompts(), _done(spk)
+        # each speaker starts at a different place, so several voices cover more prompts
+        start = sum(map(ord, spk)) * 37 % max(1, len(prompts))
+        order = prompts[start:] + prompts[:start]
+        if after:   # "skip": continue after the given prompt
+            ids = [p["id"] for p in order]
+            if after in ids:
+                k = ids.index(after) + 1
+                order = order[k:] + order[:k]
+        todo = [p for p in order if p["id"] not in done and p["id"] != after]
+        clips = list((train_dir / "clips").glob("*/*.wav"))
+        nxt = dict(todo[0]) if todo else None
+        if nxt and nxt.get("ref"):
+            from .refparser import find_references
+            refs = find_references(nxt["transcript"])[0]
+            nxt["label"] = refs[0].label() if refs else nxt["ref"]
+        return {"prompt": nxt, "done": len(done), "total": len(prompts),
+                "all_clips": len(clips),
+                "all_minutes": round(sum(max(0, c.stat().st_size - 44) for c in clips) / 32000 / 60, 1)}
+
+    @app.post("/api/training/clip")
+    async def training_clip(request: Request, speaker: str, id: str):
+        spk = _speaker(speaker)
+        p = next((x for x in _prompts() if x["id"] == id), None)
+        if not p:
+            raise HTTPException(404, "unknown prompt")
+        data = await request.body()
+        import io
+        import wave
+        try:
+            with wave.open(io.BytesIO(data)) as w:
+                ok = w.getframerate() == 16000 and w.getnchannels() == 1 and w.getsampwidth() == 2
+                secs = w.getnframes() / 16000
+        except Exception:
+            ok, secs = False, 0
+        if not ok:
+            raise HTTPException(400, "expected 16 kHz mono 16-bit WAV")
+        if not 0.5 <= secs <= 30:
+            raise HTTPException(400, "clip must be 0.5 to 30 seconds")
+        d = train_dir / "clips" / spk
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{id}.wav").write_bytes(data)
+        with open(d / "clips.tsv", "a", encoding="utf-8") as f:
+            f.write(f"{id}\t{p['transcript']}\t{p.get('ref', '')}\t{secs:.2f}\n")
+        return {"ok": True, "seconds": round(secs, 2)}
 
     return app
